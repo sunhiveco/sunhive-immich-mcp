@@ -91,7 +91,7 @@ def identity_server(check: Callable[[], Awaitable[dict[str, object]]]) -> FastMC
         annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True)
     )
     async def verify_identity() -> dict[str, object]:
-        """Verify v4, the configured non-admin identity and exact permission set. No media access."""
+        """Verify v4, the configured identity and role policy and exact permission set. No media access."""
         return await check()
 
     return app

@@ -124,6 +124,14 @@ async def main():
                 "assetIds": [invited],
             },
         )
+        admin_secret = create(
+            owner,
+            "api-keys",
+            json={
+                "name": "restricted admin",
+                "permissions": ["asset.read", "asset.view", "user.read", "album.read"],
+            },
+        )["secret"]
         secret = create(
             reader,
             "api-keys",
@@ -176,6 +184,8 @@ async def main():
     image_id = subprocess.check_output(
         ["docker", "image", "inspect", "sunhive-m9:ci", "--format", "{{.Id}}"], text=True
     ).strip()
+    async with fixture_tunnel(url, admin_secret, UUID(owner_id), admin=True):
+        print("Administrator stdio opt-in and default denial passed")
     async with fixture_tunnel(url, secret, UUID(user["id"])) as (secured, profile):
         api = Immich(secured)
         await api.check()
