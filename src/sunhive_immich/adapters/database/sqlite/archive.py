@@ -94,7 +94,7 @@ class SQLiteArchive:
             "SELECT id,parent,original,checksum,recipes,created FROM versions "
             "WHERE source=? ORDER BY rowid LIMIT ?",
             (str(source), MAX_VERSIONS + 1),
-        ):
+        ).fetchall():
             values = json.loads(recipes)
             if type(values) is not list:
                 raise Unavailable

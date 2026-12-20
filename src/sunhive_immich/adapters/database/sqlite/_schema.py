@@ -29,6 +29,11 @@ def migrate(connection: sqlite3.Connection) -> None:
     elif version != 1:
         raise Unavailable
     # Only accept the two known tables. In particular, reject triggers and views.
-    rows = connection.execute("SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name")
+    # Finish the read before validation. An exception traceback can retain a
+    # cursor and its shared lock even after the transaction is rolled back.
+    # A third row is sufficient to reject any unexpected schema objects.
+    rows = connection.execute(
+        "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name LIMIT 3"
+    ).fetchall()
     if tuple(_normalize(row[0]) for row in rows) != tuple(map(_normalize, _V1)):
         raise Unavailable
