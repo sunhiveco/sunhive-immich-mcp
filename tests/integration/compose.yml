@@ -1,0 +1,48 @@
+services:
+  database:
+    image: ghcr.io/immich-app/postgres:19-vectorchord1.5.0@sha256:863f1c5e9c787db7f8f3e3317eec2207d64d56e4798ef66b5cc7462f11e5cef4
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: immich
+      POSTGRES_PASSWORD: ${FIXTURE_PASSWORD:?}
+      POSTGRES_INITDB_ARGS: --data-checksums
+    volumes:
+      - db:/var/lib/postgresql/data
+    shm_size: 128mb
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "immich"]
+      interval: 5s
+      timeout: 5s
+      retries: 50
+  redis:
+    image: docker.io/valkey/valkey:9@sha256:3add1a336a920ea54770a001ab6feb3da5fceea96a40373a3a2cd469b815f0b7
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+  server:
+    image: ghcr.io/immich-app/immich-server:v4.0.0
+    depends_on:
+      database:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1::2283"
+    environment:
+      DB_HOSTNAME: database
+      DB_USERNAME: postgres
+      DB_DATABASE_NAME: immich
+      DB_PASSWORD: ${FIXTURE_PASSWORD:?}
+      REDIS_HOSTNAME: redis
+      IMMICH_CONFIG_MACHINE_LEARNING_ENABLED: "false"
+      IMMICH_CONFIG_NEW_VERSION_CHECK_ENABLED: "false"
+    volumes:
+      - photos:/data
+      - cache:/cache
+
+volumes:
+  db:
+  photos:
+  cache:
