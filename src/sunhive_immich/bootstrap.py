@@ -66,7 +66,7 @@ async def pilot(config: Path, *, photos: bool = False) -> None:
                     "media_access": False,
                 }
 
-            await identity_server(verify).run_stdio_async()
+            await identity_server(verify, lambda: library.whoami(profile.owner)).run_stdio_async()
             return
         await library.check()
         browse = await Browse.pilot(

@@ -84,12 +84,20 @@ class RedactedMCP(FastMCP):
             ) from None
 
 
-def identity_server(check: Callable[[], Awaitable[dict[str, object]]]) -> FastMCP:
+IdentityCheck = Callable[[], Awaitable[dict[str, object]]]
+
+
+def identity_server(check: IdentityCheck, inspect_key: IdentityCheck) -> FastMCP:
     app = RedactedMCP("SunHive Immich identity only", log_level="ERROR")
 
-    @app.tool(
-        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True)
-    )
+    read = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True)
+
+    @app.tool(annotations=read)
+    async def whoami() -> dict[str, object]:
+        """Report the configured key's grants, dates and pilot eligibility. No key input or media access."""
+        return await inspect_key()
+
+    @app.tool(annotations=read)
     async def verify_identity() -> dict[str, object]:
         """Verify v4, the configured identity and role policy and exact permission set. No media access."""
         return await check()

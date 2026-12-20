@@ -1,6 +1,10 @@
 # Tool contracts
 
-The [local pilot](PILOT.md) exposes only `verify_identity` by default. It accepts no arguments and checks server compatibility, the expected non-admin account and exact read permissions. Only the demo and explicitly approved photo mode register the tools below.
+The [local pilot](PILOT.md) starts in identity mode. Call `whoami` with `{}` to inspect a key without opening the photo library. Call `verify_identity` with `{}` for strict verification.
+
+The diagnostic reports the sorted permissions, distinct count, missing and extra grants, all-access flag, creation and update timestamps, account match, administrator role, profile opt-in and pilot eligibility. Unknown account fields are null without user.read or all. The update timestamp does not indicate last use. The all grant covers every permission and fails the exact-match policy. Invalid keys and inaccessible endpoints return a redacted error.
+
+The report omits key material, labels, names, emails and UUIDs. `media_access` refers to the current MCP mode. Pilot eligibility only evaluates the identity and key policy. It never enables tools. Only the demo and explicitly approved photo mode register the tools below.
 
 | Tool | Input | Output |
 |---|---|---|

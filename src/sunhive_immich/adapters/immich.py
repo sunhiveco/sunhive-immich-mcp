@@ -3,11 +3,11 @@
 import asyncio
 from datetime import datetime
 from pathlib import PurePosixPath
-from typing import TypeVar
+from typing import Annotated, TypeVar
 from uuid import UUID
 
 import httpx
-from pydantic import BaseModel, Field, StrictBool, TypeAdapter, ValidationError
+from pydantic import AwareDatetime, BaseModel, Field, StrictBool, TypeAdapter, ValidationError
 
 from sunhive_immich.adapters.v4_search import request
 from sunhive_immich.domain.photos import Asset, Label, Page, Query, Unavailable
@@ -118,7 +118,16 @@ class _Version(BaseModel):
 
 
 class _Permissions(BaseModel):
-    permissions: list[str]
+    permissions: list[
+        Annotated[
+            str,
+            Field(
+                max_length=128, pattern=r"^(all|maintenance|[a-zA-Z][a-zA-Z0-9]*[.][a-zA-Z0-9.]+)$"
+            ),
+        ]
+    ] = Field(max_length=512)
+    createdAt: AwareDatetime | None = None
+    updatedAt: AwareDatetime | None = None
 
 
 class Immich:
@@ -187,6 +196,36 @@ class Immich:
         if user.isAdmin and not self._allow_admin:
             raise Unavailable
         return user.id, user.isAdmin
+
+    async def whoami(self, expected_owner: UUID) -> dict[str, object]:
+        """Inspect scope without granting or caching authorization."""
+        await self.check()
+        key = await self._get("api-keys/me", _Permissions)
+        grants = frozenset(key.permissions)
+        unrestricted = "all" in grants
+        matches: bool | None = None
+        admin: bool | None = None
+        if unrestricted or "user.read" in grants:
+            user = await self._get("users/me", _User)
+            matches = user.id == expected_owner
+            admin = user.isAdmin
+        return {
+            "version_major": 4,
+            "expected_account": matches,
+            "administrator": admin,
+            "admin_opt_in": self._allow_admin,
+            "key_created_at": key.createdAt.isoformat() if key.createdAt else None,
+            "key_updated_at": key.updatedAt.isoformat() if key.updatedAt else None,
+            "permissions": sorted(grants),
+            "permission_count": len(grants),
+            "all_permissions": unrestricted,
+            "missing_permissions": [] if unrestricted else sorted(PILOT - grants),
+            "extra_permissions": sorted(grants - PILOT),
+            "pilot_eligible": grants == PILOT
+            and matches is True
+            and (admin is False or self._allow_admin),
+            "media_access": False,
+        }
 
     async def features(self) -> frozenset[str]:
         data = await self._get("server/features", dict[str, StrictBool])
