@@ -53,6 +53,82 @@ def upload(client, color, visibility="timeline"):
     return create(client, "assets", data=fields, files=image)["id"]
 
 
+def roundtrip(api, files, title):
+    """Work only with IDs returned as newly created during this invocation."""
+    import hashlib
+    from datetime import UTC, datetime
+
+    def request(method, path, **kwargs):
+        response = api.request(method, path, follow_redirects=False, **kwargs)
+        print(method, path.split("/")[0], response.status_code, flush=True)
+        if response.status_code not in {200, 201}:
+            raise RuntimeError("Unexpected status")
+        return response
+
+    def check():
+        # Immich v4 requires SHA-1 for the bulk duplicate check.
+        assets = [
+            {"id": name, "checksum": hashlib.sha1(data, usedforsecurity=False).hexdigest()}
+            for name, data in files.items()
+        ]
+        rows = request("POST", "assets/bulk-upload-check", json={"assets": assets}).json()[
+            "results"
+        ]
+        assert len(rows) == len(files) and {row["id"] for row in rows} == set(files)
+        return {row["id"]: row for row in rows}
+
+    before = check()
+    created = {}
+    stamp = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    for name, data in files.items():
+        if before[name]["action"] != "accept":
+            print("Skipping existing or rejected fixture", name)
+            continue
+        fields = {"fileCreatedAt": stamp, "fileModifiedAt": stamp}
+        row = request(
+            "POST", "assets", data=fields, files={"assetData": (name, data, "image/jpeg")}
+        ).json()
+        if row["status"] == "duplicate":
+            print("Skipped concurrent duplicate", name)
+            continue
+        assert row["status"] == "created"
+        created[name] = str(UUID(row["id"]))
+        print("New fixture", name, len(data), flush=True)
+    assert created and len(set(created.values())) == len(created)
+    after = check()
+    for name, aid in created.items():
+        assert after[name]["reason"] == "duplicate" and after[name]["assetId"] == aid
+        original = request("GET", f"assets/{aid}/original")
+        assert original.content == files[name]
+        print(
+            "Identical original and duplicate detection verified",
+            name,
+            hashlib.sha256(original.content).hexdigest(),
+        )
+    album = request(
+        "POST",
+        "albums",
+        json={"albumName": title + " - verification", "assetIds": list(created.values())},
+    ).json()
+    album_id = str(UUID(album["id"]))
+    path = f"albums/{album_id}"
+
+    def verify(expected):
+        current = request("GET", path).json()
+        assert current["id"] == album_id and current["albumName"] == expected
+        assert current["shared"] is False and current["hasSharedLink"] is False
+        assert current["assetCount"] == len(created)
+        for aid in created.values():
+            memberships = request("GET", "albums", params={"assetId": aid}).json()
+            assert any(a["id"] == album_id for a in memberships)
+
+    verify(title + " - verification")
+    request("PATCH", path, json={"albumName": title})
+    verify(title)
+    print("Private album and rename verified", len(created), flush=True)
+    return album_id, created
+
+
 async def main():
     url = fixture_url()
     with (
@@ -124,6 +200,35 @@ async def main():
                 "assetIds": [invited],
             },
         )
+        if os.getenv("TEST_ML") != "1":
+            grants = [
+                "asset.upload",
+                "asset.download",
+                "asset.read",
+                "album.create",
+                "album.update",
+                "album.read",
+            ]
+            key = create(
+                owner, "api-keys", json={"name": "Disposable transfer", "permissions": grants}
+            )["secret"]
+            with httpx.Client(
+                base_url=url, trust_env=False, headers={"x-api-key": key}, timeout=30
+            ) as test_api:
+                files = {}
+                for shade in ("gold", "silver"):
+                    buf = io.BytesIO()
+                    Image.new("RGB", (480, 320), shade).save(buf, format="JPEG")
+                    files[shade + ".jpg"] = buf.getvalue()
+                album_id, items = roundtrip(test_api, files, "Generated test")
+                assert len(items) == 2
+                assert (
+                    test_api.put(
+                        f"albums/{album_id}/assets", json={"ids": list(items.values())}
+                    ).status_code
+                    == 403
+                )
+                assert test_api.delete(f"albums/{album_id}").status_code == 403
         admin_secret = create(
             owner,
             "api-keys",
