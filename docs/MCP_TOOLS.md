@@ -40,3 +40,5 @@ After selecting photo 2, call `edit_preview` with the sheet, `number=2`, `satura
 Pass the handle as `parent` to extend a draft. Call `version_list` with the same sheet and number to view handles, parents and recipes. Call `version_compare` with that selection and `version` to see the source preview followed by the draft. Supply `baseline` to compare against another draft of the same photo. A session holds up to 32 drafts with four steps per branch. Selections expire after five minutes or eviction. No photo is saved. These three tools are absent from HTTP and real photo profiles.
 
 See the [grouped tool catalog](TECHNICAL_SPEC.md) for planned names and [capability discovery](TOOL_REGISTRATION.md) for `auth_capabilities`.
+
+Use `edit_batch` with numbers and one preset or `edit_compose` with numbers and a mode in synthetic stdio. See [rendering](RENDERING.md) for adjustments and composition limits. The [opt-in workbench](WORKBENCH.md) also provides reviewed local organization, saved demo versions, transfer verification and curation.

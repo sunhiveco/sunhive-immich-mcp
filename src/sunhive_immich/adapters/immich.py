@@ -196,13 +196,17 @@ class Immich:
         owner, _ = await self.identity()
         return owner
 
+    async def _authorized_user(self) -> _User:
+        user = await self._get("users/me", _User)
+        if user.isAdmin and not self._allow_admin:
+            raise Unavailable
+        return user
+
     async def identity(self) -> tuple[UUID, bool]:
         key = await self._get("api-keys/me", _Permissions)
         if frozenset(key.permissions) != PILOT:
             raise Unavailable
-        user = await self._get("users/me", _User)
-        if user.isAdmin and not self._allow_admin:
-            raise Unavailable
+        user = await self._authorized_user()
         return user.id, user.isAdmin
 
     async def access(self) -> Access:
@@ -212,9 +216,7 @@ class Immich:
         grants = frozenset(key.permissions)
         if key.id is None or not key.id.int or "all" in grants or "user.read" not in grants:
             raise Unavailable
-        user = await self._get("users/me", _User)
-        if user.isAdmin and not self._allow_admin:
-            raise Unavailable
+        user = await self._authorized_user()
         return Access(
             user.id,
             user.isAdmin,

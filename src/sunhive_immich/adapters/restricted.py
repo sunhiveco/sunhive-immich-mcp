@@ -77,16 +77,21 @@ def restricted_client(
     return _client(origin, token, context, identity_only)
 
 
-def https_client(host: str, token: str, *, identity_only: bool = True) -> httpx.AsyncClient:
-    """Accept only a configured DNS hostname on the standard HTTPS port."""
+def validate_host(host: str) -> None:
     labels = host.split(".")
     if (
-        not token
-        or len(host) > 253
+        len(host) > 253
         or len(labels) < 2
         or labels[-1].isdigit()
         or any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", part) for part in labels)
     ):
+        raise Unavailable
+
+
+def https_client(host: str, token: str, *, identity_only: bool = True) -> httpx.AsyncClient:
+    """Accept only a configured DNS hostname on the standard HTTPS port."""
+    validate_host(host)
+    if not token:
         raise Unavailable
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.minimum_version = ssl.TLSVersion.TLSv1_2

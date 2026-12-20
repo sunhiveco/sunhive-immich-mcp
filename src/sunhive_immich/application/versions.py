@@ -1,10 +1,14 @@
 """Ephemeral demo recipes. No file paths, original downloads or image cache."""
 
+import json
+from collections.abc import AsyncIterator
 from dataclasses import asdict, dataclass
 from secrets import token_urlsafe
 
 from sunhive_immich.application.browse import Browse
 from sunhive_immich.application.processing import Processor
+from sunhive_immich.domain.archive import Rendition, digest
+from sunhive_immich.domain.limits import MAX_DRAFTS, MAX_STEPS
 from sunhive_immich.domain.photos import Unavailable
 from sunhive_immich.domain.processing import EditRecipe
 
@@ -31,23 +35,31 @@ class Versions:
             raise Unavailable
         return draft
 
-    async def _render(self, source: bytes, steps: tuple[EditRecipe, ...]) -> bytes:
+    async def _replay(
+        self, source: bytes, steps: tuple[EditRecipe, ...]
+    ) -> AsyncIterator[tuple[EditRecipe, bytes]]:
+        """Use the same ordered edits for previews, comparisons and archived ancestors."""
         for recipe in steps:
             source = await self.processor.preview(source, recipe)
+            yield recipe, source
+
+    async def _render(self, source: bytes, steps: tuple[EditRecipe, ...]) -> bytes:
+        async for _, image in self._replay(source, steps):
+            source = image
         return source
 
     async def preview(
         self, browse: Browse, sheet: str, number: int, recipe: EditRecipe, parent: str | None
     ) -> tuple[str, bytes]:
         steps = () if parent is None else self._find(sheet, number, parent).steps
-        if len(steps) >= 4:
+        if len(steps) >= MAX_STEPS:
             raise Unavailable
         draft = Draft(token_urlsafe(18), sheet, number, parent, (*steps, recipe))
         image = await self._render(await browse.image(sheet, number), draft.steps)
         await browse.selection(sheet)
         if parent is not None:
             self._find(sheet, number, parent)
-        if len(self.drafts) >= 32:
+        if len(self.drafts) >= MAX_DRAFTS:
             # Evict complete families, never leave a dangling parent.
             oldest = next(iter(self.drafts.values()))
             if parent is not None and oldest.sheet == sheet:
@@ -57,9 +69,7 @@ class Versions:
         return draft.handle, image
 
     async def history(self, browse: Browse, sheet: str, number: int) -> dict[str, object]:
-        items = await browse.selection(sheet)
-        if not 1 <= number <= len(items):
-            raise Unavailable
+        await browse.source_id(sheet, number)
         return {
             "scope": "session",
             "versions": [
@@ -79,3 +89,23 @@ class Versions:
         after = await self._render(source, selected.steps)
         await browse.selection(sheet)
         return before, after
+
+    def require_branch(self, sheet: str, number: int, version: str) -> None:
+        """A pending review may outlive draft eviction."""
+        self._find(sheet, number, version)
+
+    async def export_branch(
+        self, browse: Browse, sheet: str, number: int, version: str
+    ) -> tuple[Rendition, ...]:
+        branch = self._find(sheet, number, version)
+        original = await browse.image(sheet, number)
+        root = digest(original)
+        source = await browse.source_id(sheet, number)
+        records = []
+        recipes: list[str] = []
+        async for step, image in self._replay(original, branch.steps):
+            recipes.append(json.dumps(asdict(step), sort_keys=True, separators=(",", ":")))
+            records.append(Rendition(source, root, image, tuple(recipes)))
+        await browse.selection(sheet)
+        self._find(sheet, number, version)
+        return tuple(records)

@@ -61,3 +61,7 @@ renderer_image = "sha256:REPLACE_WITH_64_LOWERCASE_HEX_DIGITS"
 Build the [demo image](M9.md) and obtain its ID with `docker image inspect sunhive-immich-mcp:demo --format '{{.Id}}'`. The approved renderer currently requires Linux with /usr/bin/docker and a trusted local Docker daemon. Run it on a dedicated workstation or disposable runner. Never grant Docker access to a public server. The worker has no mounts or networking.
 
 Append `--photos` to the client arguments and restart to enable the nine read tools. Both the flag and valid policy are necessary. Identity is checked on startup and before and after tool execution. To disconnect, stop the process, remove the entry and revoke the pilot key. Restarting clears all selection handles.
+
+## Multiple installations
+
+Keep one private TOML and one key per installation. Use separate client entries, each launching its own stdio process with its own absolute `--config` and explicit `--profile`. Never let tool arguments choose a host, account or credential. Use `sunhive-immich-mcp --check-profiles /absolute/first.toml /absolute/second.toml` to review up to 16 profiles offline. This checks configuration structure, endpoint syntax, repeated endpoint and owner pairs, repeated key paths and photo policy. Output contains no host, owner, path or key. It does not open referenced keys, contact servers, verify TLS or prove access.

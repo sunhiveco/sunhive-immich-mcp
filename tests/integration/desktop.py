@@ -3,13 +3,13 @@
 import asyncio
 import base64
 import io
-import os
 import tkinter as tk
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from packaged import FLAGS
 from PIL import Image, ImageChops, ImageStat, ImageTk
+from runner import require_blacksmith
 
 
 async def picture(client, tool, **arguments):
@@ -74,8 +74,7 @@ async def main(window):
 
 
 if __name__ == "__main__":
-    if os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
-        raise SystemExit("Disposable hosted runner required")
+    require_blacksmith()
     root = tk.Tk()
     try:
         asyncio.run(main(root))

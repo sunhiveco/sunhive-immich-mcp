@@ -7,6 +7,7 @@ from time import monotonic
 from uuid import UUID, uuid4
 
 from sunhive_immich.domain.operations import (
+    APPROVAL_SECONDS,
     Action,
     Actor,
     Change,
@@ -66,7 +67,7 @@ class Operations:
             if inverse is not None and (
                 inverse.target != change.target
                 or inverse.action != change.action
-                or change.action not in {Action.RENAME_ALBUM, Action.FAVORITE}
+                or change.action not in {Action.RENAME_ALBUM, Action.FAVORITE, Action.ORGANIZE}
             ):
                 raise Refused
             return state
@@ -90,7 +91,7 @@ class Operations:
     ) -> Plan:
         if generation != self._generation:
             raise Refused
-        plan = Plan(uuid4(), self._actor, steps, self._clock() + 120, undo_of)
+        plan = Plan(uuid4(), self._actor, steps, self._clock() + APPROVAL_SECONDS, undo_of)
         self._pending[plan.id] = plan
         if len(self._pending) > 32:
             self._pending.popitem(last=False)
@@ -153,9 +154,13 @@ class Operations:
                             self._undo.popitem(last=False)
         except _Expired:
             outcome = Outcome.EXPIRED
+        except Refused:
+            outcome = Outcome.DENIED
         except Exception:
-            # Never expose backend or reviewer exceptions to a client.
-            pass
+            # A dispatch failure may hide a committed change. Only failures
+            # before dispatch can safely be classified as a refusal.
+            if outcome != Outcome.UNCERTAIN:
+                outcome = Outcome.DENIED
         finally:
             if outcome == Outcome.UNCERTAIN:
                 self.invalidate()

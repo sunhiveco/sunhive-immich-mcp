@@ -9,10 +9,16 @@ on:
         type: choice
         required: true
         options: [packaged, inspector, offline, ml]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.focus || github.event_name }}
+  cancel-in-progress: false
 permissions:
   contents: read
+env:
+  SUNHIVE_DISPOSABLE: blacksmith
 jobs:
   packaged:
+    name: Disposable packaged
     if: github.event_name == 'release' || inputs.focus == 'packaged'
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 12
@@ -32,6 +38,7 @@ jobs:
       - name: Exercise generated selections in a graphical test client
         run: xvfb-run -a -s "-screen 0 1280x1024x24" uv run --frozen python tests/integration/desktop.py
   inspector:
+    name: Disposable inspector
     if: github.event_name == 'release' || inputs.focus == 'inspector'
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 8
@@ -53,6 +60,7 @@ jobs:
           npx --yes --package=node@24.22.1 --package=@modelcontextprotocol/inspector@2.20.0 mcp-inspector --cli "$PWD/.venv/bin/sunhive-immich-mcp" --method tools/call --tool-name search_photos --tool-arg text=sunset > "$RUNNER_TEMP/result.json"
           grep -q sheet "$RUNNER_TEMP/result.json"
   smoke:
+    name: Disposable smoke ${{ matrix.mode }}
     if: github.event_name == 'release' || inputs.focus == 'offline' || inputs.focus == 'ml'
     strategy:
       fail-fast: false

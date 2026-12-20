@@ -3,13 +3,13 @@
 import asyncio
 import base64
 import io
-import os
 from statistics import median
 from time import perf_counter
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from PIL import Image
+from runner import require_blacksmith
 
 FLAGS = [
     "run",
@@ -34,7 +34,7 @@ async def main():
         ClientSession(*streams) as client,
     ):
         await client.initialize()
-        assert len((await client.list_tools()).tools) == 12
+        assert len((await client.list_tools()).tools) == 14
         print(f"Startup and tool list {(perf_counter() - started) * 1000:.0f} ms")
         results = {}
         for _ in range(6):
@@ -67,6 +67,5 @@ async def main():
 
 
 if __name__ == "__main__":
-    if os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
-        raise SystemExit("Run only in disposable hosted CI")
+    require_blacksmith()
     asyncio.run(main())

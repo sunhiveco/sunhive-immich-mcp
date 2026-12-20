@@ -1,34 +1,142 @@
+"""Executable architecture boundaries, including imports inside functions."""
+
 import ast
+import re
 import sys
+from graphlib import TopologicalSorter
 from pathlib import Path
+
+from sunhive_immich.application.registry import DIAGNOSTIC, NAMES
+
+PACKAGE = Path("src/sunhive_immich")
+ALLOWED = {
+    "domain": set(),
+    "ports": {"domain"},
+    "application": {"ports", "domain"},
+    "adapters": {"ports", "domain", "application"},
+}
+# Explicit internal implementation edges. No other adapter may wire providers.
+INTERNAL = {
+    "immich": {"v4_search"},
+    "archive": {"database.sqlite.archive"},
+    "database.sqlite.archive": {"database.sqlite._schema"},
+    "mcp_server": {"mcp.schemas"},
+    "curation": {"mcp.schemas"},
+    "workbench": {"mcp.schemas"},
+}
+SQL = re.compile(
+    r"\b(?:select\s+.+?\s+from|insert\s+(?:or\s+replace\s+)?into|update\s+\w+\s+set|delete\s+from|create\s+(?:table|index)|pragma\s+\w+|begin\s+immediate)\b",
+    re.I | re.S,
+)
+
+
+def modules():
+    return {
+        ".".join(p.relative_to("src").with_suffix("").parts): ast.parse(
+            p.read_text(), filename=str(p)
+        )
+        for p in PACKAGE.rglob("*.py")
+    }
+
+
+def imports(tree):
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            assert node.level == 0 and node.module
+            yield node.module
+            for item in node.names:
+                yield f"{node.module}.{item.name}"
+        elif isinstance(node, ast.Import):
+            yield from (item.name for item in node.names)
 
 
 def test_dependencies_point_inward():
-    package = Path("src/sunhive_immich")
-    allowed = {
-        "domain": set(),
-        "ports": {"domain"},
-        "application": {"ports", "domain"},
-        "adapters": {"ports", "domain", "application"},
-    }
-    for layer, deps in allowed.items():
-        for path in (package / layer).rglob("*.py"):
-            for node in ast.walk(ast.parse(path.read_text())):
-                if isinstance(node, ast.ImportFrom):
-                    assert node.level == 0, path
-                    imports = [node.module]
-                elif isinstance(node, ast.Import):
-                    imports = [a.name for a in node.names]
-                else:
+    files = modules()
+    edges = {}
+    for module, tree in files.items():
+        layer = module.split(".")[1]
+        edges[module] = set()
+        for name in imports(tree):
+            root, *parts = name.split(".")
+            if root in {"sqlite3", "sqlalchemy", "psycopg", "aiosqlite"}:
+                assert module.startswith("sunhive_immich.adapters.database."), module
+            if root != "sunhive_immich":
+                if layer in {"application", "domain", "ports"}:
+                    assert root in sys.stdlib_module_names, (module, name)
+                continue
+            if name in files:
+                edges[module].add(name)
+            if layer in ALLOWED:
+                assert parts and parts[0] in ALLOWED[layer] | {layer}, (module, name)
+                if parts[0] == layer == "adapters":
+                    owner = module.removeprefix("sunhive_immich.adapters.")
+                    target = ".".join(parts[1:])
+                    assert any(
+                        target == t or target.startswith(t + ".")
+                        for t in INTERNAL.get(owner, set())
+                    ), (owner, target)
+            else:
+                assert layer in {"bootstrap", "__init__"}, module
+    assert set(TopologicalSorter(edges).static_order()) == set(files)
+
+
+def test_provider_details_are_confined():
+    for module, tree in modules().items():
+        if module.startswith("sunhive_immich.adapters.database."):
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                assert not SQL.search(node.value), (module, node.lineno)
+                if module.split(".")[1] in {"application", "domain", "ports"}:
+                    assert node.value not in {
+                        "exifInfo",
+                        "isFavorite",
+                        "isArchived",
+                        "isTrashed",
+                        "originalPath",
+                        "fileCreatedAt",
+                        "ownerId",
+                    }, (module, node.value)
+            if module.endswith(
+                (
+                    ".bootstrap",
+                    ".application.organization",
+                    ".domain.organization",
+                    ".ports.organization",
+                    ".adapters.workbench",
+                )
+            ):
+                assert not (isinstance(node, ast.Name) and node.id == "Any"), module
+
+
+def test_tool_names_and_registry_match():
+    names = set()
+    for module, tree in modules().items():
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for deco in node.decorator_list:
+                if not (
+                    isinstance(deco, ast.Call)
+                    and isinstance(deco.func, ast.Attribute)
+                    and deco.func.attr == "tool"
+                ):
                     continue
-                for name in imports:
-                    root, *parts = name.split(".")
-                    if root == "sunhive_immich":
-                        assert parts and parts[0] in deps | {layer}, (path, name)
-                        if layer == parts[0] == "adapters":
-                            assert path.stem == "immich" and parts[1:] == ["v4_search"], (
-                                path,
-                                name,
-                            )
-                    elif layer != "adapters":
-                        assert root in sys.stdlib_module_names, (path, name)
+                assert not deco.args and all(k.arg != "name" for k in deco.keywords), module
+                assert re.fullmatch(r"[a-z]+(?:_[a-z][a-z0-9]*)+", node.name)
+                assert node.name not in names, node.name
+                names.add(node.name)
+    assert NAMES | {DIAGNOSTIC} <= names
+
+
+def test_ci_runner_and_release_policy():
+    for workflow in Path(".github/workflows").glob("*.yml"):
+        text = workflow.read_text()
+        labels = re.findall(r"^\s*runs-on:\s*(.+)$", text, re.M)
+        assert labels and all(
+            re.fullmatch("blacksmith-[0-9]+vcpu-ubuntu-[0-9]+", label) for label in labels
+        )
+        assert "pull_request" not in text
+        assert "types: [published]" in text
+        if "  push:" in text:
+            assert "branches: ['checks/workbench/*']" in text

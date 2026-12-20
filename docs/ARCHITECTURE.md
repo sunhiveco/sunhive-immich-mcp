@@ -8,7 +8,15 @@ The unit of isolation is a single MCP session over stdio or authenticated loopba
 | ports/library.py | Asynchronous reads and rendering protocols | Domain |
 | application/browse.py and discovery.py | Visibility, page lifecycle, selection and reauthorization | Domain and ports |
 | adapters/immich.py and v4_search.py | v4 DTO validation, route choice, filters, cursor, media limits | Domain |
-| adapters/mcp_server.py | Tool schemas, concurrency and safe output | Application and domain |
+| adapters/mcp/schemas.py | Shared wire constraints, filter decoding and query construction | Domain |
+| adapters/mcp_server.py, workbench.py and curation.py | MCP registration, scoped contexts, request mapping and redacted results | Shared MCP schemas, application and domain |
+| domain/organization.py, archive.py, processing.py and limits.py | Typed edits, version invariants, recipe validation and byte limits | Domain only |
+| ports/organization.py, archive.py and operations.py | Typed scene snapshots, transactional version storage and reviewed operations | Domain |
+| application/organization.py, operations.py and archive.py | Plan changes, bind approvals to exact content, check state and report verified outcomes | Ports and domain |
+| application/workbench.py, transfers.py and versions.py | Session selection checks, version comparisons, recipe replay, gallery export and staging | Application, ports and domain |
+| adapters/organization.py and organization_store.py | Terminal review and MCP mapping, separately from conditional generated-row updates | Application, ports and domain |
+| adapters/archive.py | Local directory admission | SQLite repository and domain |
+| adapters/database/sqlite/ | SQL, schema migrations, transactions, sidecar checks and exception translation | Its own private schema and domain |
 | adapters/http_server.py | Loopback listener and authentication | None |
 | adapters/restricted.py | TLS trust, destination and method restrictions, key injection | Domain |
 | adapters/profile.py | Strict local policy and approved asset IDs | Domain |
@@ -18,10 +26,18 @@ The unit of isolation is a single MCP session over stdio or authenticated loopba
 | adapters/render.py | Decode, orient, resize and encode | Domain |
 | bootstrap.py | Process lifetime and dependency injection | All |
 
-The domain, ports and application use the standard library. Extend a use case through a narrow protocol. Keep v4 compatibility differences in the outbound adapter. Avoid cloning the whole client when adding a version. The Immich adapter delegates filter translation to v4_search. Cross-adapter imports are otherwise forbidden. Only the composition root wires them together.
+The domain, ports and application use the standard library. Extend a use case through a narrow protocol. Keep v4 compatibility differences in the outbound adapter. Avoid cloning the whole client when adding a version. The Immich adapter delegates filter translation to v4_search. MCP handlers may use their shared schemas. The local archive selects the SQLite repository, which owns its migration module. All remaining cross-adapter imports are forbidden. Only the composition root wires them together.
 
-A search returns a bounded page. Browse filters each asset and remembers its ID in display order. A sheet request resolves that page, verifies current ownership and visibility for each selection and fetches only the requested rendition. An unavailable item fails the sheet without renumbering the rest. No original fallback is permitted. A session retains up to 32 pages, each usable for five minutes. No media cache is persisted.
+A search returns a bounded page. Browse filters each asset and remembers its ID in display order. A sheet request resolves that page, verifies current ownership and visibility for each selection and fetches only the requested rendition. An unavailable item fails the sheet without renumbering the rest. No original fallback is permitted. A session retains up to 32 pages, each usable for five minutes. Browsing persists no media. The optional generated workbench can store reviewed versions in a separate private archive.
 
 [Rendering](RENDERING.md) runs in a resource-limited child interpreter. The restricted integration path launches a fresh networkless container for each decode. Only the synthetic demo uses the local child interpreter directly. Future worker jobs should receive short-lived input handles and resource limits. Workers must have no Immich credentials. Mutation planning and approval belong to the application layer. A database or filesystem adapter must never become an alternative path into the Immich library.
 
 The [editing and version specification](TECHNICAL_SPEC.md) assigns policy, approval, draft state, rendering and future persistence to these layers. Only bootstrap selects concrete providers.
+
+## Workbench contracts
+
+Bootstrap supplies an actor, trusted reviewer, scoped callbacks and stores. The MCP adapter parses arguments and encodes results. Workbench resolves the original through Browse, rechecks the current session and replays recipes through Versions. Terminal review releases the renderer slot. The operation engine checks expiry again after the final asynchronous inspection. The SQLite repository checks the expected revision under its write lock, consults domain policy and verifies the saved bytes before commit. A failure rolls back the entire branch.
+
+The generated scene adapter maps provider fields into immutable scenes and prepares bounded patches with before images. Only a staged change for the same actor can execute. Model arguments cannot confer approval. The isolated image worker validates the serialized recipe again with the shared domain rules before decoding. It never receives a key.
+
+The [architecture checks](../tests/test_architecture.py) enforce static dependency direction and cycles, selected provider boundaries, database placement, tool naming, registry coverage and CI policy. They supplement behavioral checks for replay, stale revisions, unauthorized data, archive recovery and rejected inputs.

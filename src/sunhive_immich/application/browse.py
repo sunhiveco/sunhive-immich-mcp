@@ -202,6 +202,21 @@ class Browse:
         self._resolve(handle)
         return items
 
+    async def source_id(self, sheet: str, number: int) -> UUID:
+        items = await self.selection(sheet)
+        if not 1 <= number <= len(items):
+            raise Unavailable
+        return items[number - 1].id
+
+    async def images(self, sheet: str, numbers: list[int]) -> list[bytes]:
+        """Resolve a distinct batch and reauthorize the sheet before releasing it."""
+        indices = tuple(numbers)
+        if not 1 <= len(indices) <= 4 or len(set(indices)) != len(indices):
+            raise Unavailable
+        frames = [await self.image(sheet, n) for n in indices]
+        await self.selection(sheet)
+        return frames
+
     async def image(
         self, handle: str, number: int | None = None, *, thumbnail: bool = False
     ) -> bytes:

@@ -4,10 +4,13 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from uuid import UUID
 
+APPROVAL_SECONDS = 120
+
 
 class Action(StrEnum):
     RENAME_ALBUM = "rename_album"
     FAVORITE = "favorite"
+    ORGANIZE = "organize"
     EXPORT = "export"
     UPLOAD = "upload"
     SAVE_VERSION = "save_version"

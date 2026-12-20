@@ -6,6 +6,20 @@ M2–M4 include the v4 adapter, two MCP transports and a disposable integration 
 
 Before live validation, check direct asset sharing, redaction and worker isolation. Disposable tests cover semantic search, OCR and graphical selection. Verify each intended desktop application separately. Global diagnostics and face thumbnails remain disabled. Native HDR and JPEG XL processing remain outside the supported rendering path. See [pilot gates](PRODUCTION_TESTING.md).
 
+## Combined development batch
+
+The [workbench](WORKBENCH.md) exercises the following milestones together. A working generated example does not establish live compatibility.
+
+| Milestones | Implemented in this batch | Outstanding acceptance |
+|---|---|---|
+| M10–M12 | Local terminal review, conditional generated changes and undo, private version records | Live preconditions, native Immich edit recovery, durable operation reconciliation |
+| M13–M14 | Resumable in-memory staging, generated downloads, disposable API transfer checks, trash and restore | Approved live transfers, exports and cleanup, sharing, jobs, face operations |
+| M15 | Measurements, candidate comparisons, ranked picks and event grouping | Original and HDR evaluation, representative quality review |
+| M16–M17 | Local presets, batches, compositions, horizontal stitching and model approval contract | Validated model providers, advanced geometry, full-resolution output and verified derived uploads |
+| M18 | [Reference coverage](FEATURE_PARITY.md) | Close outstanding behavior and validation gaps |
+| M19–M20 | [Release checklist](RELEASE_CHECKLIST.md), archive recovery and demo guide | Evidence across versions, clients and environments, authorized release |
+| M21 | Book planning and offline review of separate server profiles | Scheduling, additional models, configuration UI and administrative interface |
+
 ## Dependencies
 
 M0 and M1 establish shared contracts. M2, M3 and M4 can then advance concurrently with an independent boundary review. M5 gates user data. M6 and M7 feed M8. M9 requires all earlier gates. M10 and M11 can proceed in parallel. M12–M14 require approvals for changes. M15–M17 need safe media retrieval and processing. M18–M20 gate a stable release. M21 begins with opt-in suggestions.

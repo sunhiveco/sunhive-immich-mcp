@@ -11,8 +11,10 @@ from uuid import UUID
 
 import httpx
 from PIL import Image, ImageDraw, ImageFont
+from runner import require_blacksmith
 from tunnel import fixture_tunnel, pilot_session
 
+from sunhive_immich.adapters.disposable_transfer import generated_roundtrip
 from sunhive_immich.adapters.immich import Immich
 from sunhive_immich.adapters.render import ContainerRenderer
 from sunhive_immich.application.browse import Browse
@@ -22,10 +24,9 @@ from sunhive_immich.domain.processing import EditRecipe
 
 
 def fixture_url():
-    if os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
-        raise RuntimeError("The disposable integration test requires a GitHub-hosted runner")
+    require_blacksmith()
     address = subprocess.check_output(
-        ["docker", "compose", "port", "server", "2283"], text=True
+        ["/usr/bin/docker", "compose", "port", "server", "2283"], text=True
     ).strip()
     if not re.fullmatch(r"127\.0\.0\.1:[0-9]{1,5}", address):
         raise RuntimeError("Unexpected fixture binding")
@@ -55,10 +56,9 @@ def upload(client, color, visibility="timeline"):
     return create(client, "assets", data=fields, files=image)["id"]
 
 
-def roundtrip(api, files, title):
-    """Work only with IDs returned as newly created during this invocation."""
-    import hashlib
-    from datetime import UTC, datetime
+def roundtrip(api, owner, title):
+    """Only newly uploaded and verified generated IDs can enter this album."""
+    created = generated_roundtrip(api, owner)
 
     def request(method, path, **kwargs):
         response = api.request(method, path, follow_redirects=False, **kwargs)
@@ -67,46 +67,6 @@ def roundtrip(api, files, title):
             raise RuntimeError("Unexpected status")
         return response
 
-    def check():
-        # Immich v4 requires SHA-1 for the bulk duplicate check.
-        assets = [
-            {"id": name, "checksum": hashlib.sha1(data, usedforsecurity=False).hexdigest()}
-            for name, data in files.items()
-        ]
-        rows = request("POST", "assets/bulk-upload-check", json={"assets": assets}).json()[
-            "results"
-        ]
-        assert len(rows) == len(files) and {row["id"] for row in rows} == set(files)
-        return {row["id"]: row for row in rows}
-
-    before = check()
-    created = {}
-    stamp = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-    for name, data in files.items():
-        if before[name]["action"] != "accept":
-            print("Skipping existing or rejected fixture", name)
-            continue
-        fields = {"fileCreatedAt": stamp, "fileModifiedAt": stamp}
-        row = request(
-            "POST", "assets", data=fields, files={"assetData": (name, data, "image/jpeg")}
-        ).json()
-        if row["status"] == "duplicate":
-            print("Skipped concurrent duplicate", name)
-            continue
-        assert row["status"] == "created"
-        created[name] = str(UUID(row["id"]))
-        print("New fixture", name, len(data), flush=True)
-    assert created and len(set(created.values())) == len(created)
-    after = check()
-    for name, aid in created.items():
-        assert after[name]["reason"] == "duplicate" and after[name]["assetId"] == aid
-        original = request("GET", f"assets/{aid}/original")
-        assert original.content == files[name]
-        print(
-            "Identical original and duplicate detection verified",
-            name,
-            hashlib.sha256(original.content).hexdigest(),
-        )
     album = request(
         "POST",
         "albums",
@@ -204,6 +164,7 @@ async def main():
         )
         if os.getenv("TEST_ML") != "1":
             grants = [
+                "user.read",
                 "asset.upload",
                 "asset.download",
                 "asset.read",
@@ -217,12 +178,7 @@ async def main():
             with httpx.Client(
                 base_url=url, trust_env=False, headers={"x-api-key": key}, timeout=30
             ) as test_api:
-                files = {}
-                for shade in ("gold", "silver"):
-                    buf = io.BytesIO()
-                    Image.new("RGB", (480, 320), shade).save(buf, format="JPEG")
-                    files[shade + ".jpg"] = buf.getvalue()
-                album_id, items = roundtrip(test_api, files, "Generated test")
+                album_id, items = roundtrip(test_api, UUID(owner_id), "Generated test")
                 assert len(items) == 2
                 assert (
                     test_api.put(
@@ -289,7 +245,7 @@ async def main():
             photo.verify()
 
     image_id = subprocess.check_output(
-        ["docker", "image", "inspect", "sunhive-m9:ci", "--format", "{{.Id}}"], text=True
+        ["/usr/bin/docker", "image", "inspect", "sunhive-m9:ci", "--format", "{{.Id}}"], text=True
     ).strip()
     async with fixture_tunnel(url, admin_secret, UUID(owner_id), admin=True):
         print("Administrator stdio opt-in and default denial passed")

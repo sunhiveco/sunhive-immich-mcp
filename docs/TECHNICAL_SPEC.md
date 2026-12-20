@@ -26,10 +26,10 @@ New shortcuts must produce the same typed recipes and use the same renderer and 
 
 | Layer | Responsibility |
 |---|---|
-| domain | access.py evaluates normalized operations. processing.py validates recipes. operations.py defines immutable plans and outcomes. Future version records carry lineage and digests. |
-| ports | processing.py and operations.py define worker, reviewer and conditional backend contracts. Add a version store and provider interfaces here before adding implementations. |
-| application | registry.py applies profile rules. browse.py owns selection scope. processing.py caps work. versions.py manages session drafts. operations.py gates mutations. Future save orchestration reuses those services. |
-| adapters | mcp_server.py translates tool arguments. immich.py maps v4 wire types and permissions. render.py executes isolated transforms. Future storage and provider adapters implement their own ports. |
+| domain | access.py evaluates normalized operations. processing.py validates recipes. operations.py defines immutable plans and outcomes. Local archive records carry lineage and digests. |
+| ports | processing.py and operations.py define worker, reviewer and conditional backend contracts. archive.py and organization.py define the version and generated scene contracts. |
+| application | registry.py applies profile rules. browse.py owns selection scope. processing.py caps work. versions.py manages session drafts. operations.py gates mutations. workbench.py and archive.py coordinate approved local saves. |
+| adapters | mcp_server.py translates tool arguments. immich.py maps v4 wire types and permissions. render.py executes isolated transforms. database/sqlite implements the private local archive. Future providers implement their own ports. |
 | bootstrap.py | Select and construct adapters per profile. No credentials in recipes, workers or tool arguments. |
 
 Keep network DTOs and SDK types in adapters. Test dependencies with tests/test_architecture.py. Use generated fixtures and disposable accounts. A provider must be removable without changing the authorization path.

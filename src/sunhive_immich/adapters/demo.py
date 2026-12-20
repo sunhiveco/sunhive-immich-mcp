@@ -61,6 +61,7 @@ def fixture(i: int) -> dict[str, Any]:
     )
     return dict(
         id=_id(i + 100),
+        albums=_albums(i),
         people=people,
         tags=tags,
         exifInfo=exif,
@@ -119,7 +120,9 @@ def scene(index: int, preview: bool) -> bytes:
 def _matches(i: int, row: dict[str, Any], filters: dict[str, Any]) -> bool:
     for key, rule in filters.items():
         if key in {"albumIds", "tagIds", "personIds"}:
-            items = {"albumIds": _albums(i), "tagIds": row["tags"], "personIds": row["people"]}[key]
+            items = {"albumIds": row["albums"], "tagIds": row["tags"], "personIds": row["people"]}[
+                key
+            ]
             if not set(rule["all"]).issubset(item["id"] for item in items):
                 return False
         elif key == "takenAt":
@@ -135,7 +138,7 @@ def _matches(i: int, row: dict[str, Any], filters: dict[str, Any]) -> bool:
         else:
             value: object
             if key == "hasAlbums":
-                value = bool(_albums(i))
+                value = bool(row["albums"])
             elif key == "visibility":
                 # The index can lag behind a visibility change. Return the current
                 # row for the policy to reject even if the index still lists it.
@@ -190,9 +193,9 @@ class Demo:
                 asset = request.url.params.get("assetId")
                 albums = {
                     album["id"]: album
-                    for i, row in enumerate(self.rows)
+                    for row in self.rows
                     if asset is None or row["id"] == asset
-                    for album in _albums(i)
+                    for album in row["albums"]
                     if request.url.params.get("id") in (None, album["id"])
                 }
                 return httpx.Response(200, json=list(albums.values()))
