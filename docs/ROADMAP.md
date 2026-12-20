@@ -180,7 +180,23 @@ Deliverables:
 
 This is the earliest point for an operator-approved credential.
 
+## M10–M13 parallel work
+
+Basic editing and version management move from M16 to M11–M13. See [technical specification](TECHNICAL_SPEC.md) for the tool groups, candidate engines, data model and acceptance cases. Use [batched focused CI](TESTING.md) during development. Reserve complete runs for published releases.
+
+| Work | Can run alongside | Gate |
+|---|---|---|
+| M10a read registry and M10b operation engine | M11a isolated processor | Revocation and replay tests, no live writes |
+| M11b local previews and M11c draft history | M10 reviewer design | Generated media, bounded recipes and selection isolation |
+| M12 native edits, version storage and stack policy | Album controls and M13 transfer staging | Trusted reviewer, durable recovery and safe conditional writes before mutation |
+| M13 version save and reconciliation | M15 offline quality experiments | Download, upload, lineage and readback verified together |
+| M16 local and AI enhancements | M17 overlap and blending research | Model license, privacy, quality and resource review per provider |
+
+Use a reasoning model for authorization design and failure analysis, a coding model for independent adapters and fixtures, and a vision-capable model for optional quality triage with synthetic images. Human reviewers own write approval and visual acceptance. Runtime model options and hardware gates are separate from development roles.
+
 ## M10 — Approval and operation engine
+
+M10a implements [permission-aware discovery](TOOL_REGISTRATION.md) for scoped reads. M10b provides a [session operation engine](OPERATIONS.md). Trusted review UI, durable reconciliation and live conditional backends remain open.
 
 **v4 target** — Explicit field-clearing semantics.
 
@@ -195,7 +211,11 @@ This is the earliest point for an operator-approved credential.
 
 **Exit criterion:** No modification can occur without satisfying the configured approval policy.
 
-## M11 — Processing worker
+## M11 — Processing worker, basic edits and draft versions
+
+- M11a provides the [bounded worker](RENDERING.md) and health check.
+- M11b adds synthetic stdio resizing, rotation, brightness, contrast and saturation previews.
+- M11c adds session recipe branches, listing and before/after comparison. Verify expiry and isolation. Persistent saves and real photo editing remain disabled.
 
 - Isolated runtime.
 - Job contracts.
@@ -215,6 +235,8 @@ This is the earliest point for an operator-approved credential.
 **Release:** v0.6.0
 
 - Album creation and management.
+- Design the owner-scoped lineage store and stack association. Preserve existing stack membership. Test primary selection and revert on generated assets.
+- Verify prior native edit state and undo for crop, rotate and mirror before exposing them.
 - Metadata modifications.
 - Favorites.
 - Tags.
@@ -233,6 +255,7 @@ This is the earliest point for an operator-approved credential.
 
 - All IO requirements.
 - Upload recovery.
+- Save a full-resolution derived asset with explicit consent, verified hash, version history, optional album or stack and idempotent recovery. Exercise partial association failure without deleting any asset.
 - Gallery exports.
 - Original access policies.
 - Duplicate handling.
@@ -266,18 +289,18 @@ This is the earliest point for an operator-approved credential.
 - Balanced album suggestions.
 - Explanation of selections.
 
-## M16 — Editing engine
+## M16 — Advanced editing and AI
 
-**v4 target** — Preserve color profiles and source metadata.
+**v4 target** — Preserve color profiles and source metadata according to policy.
 
 **Release:** v0.10.0
 
-- Native editing support.
-- Local enhancement.
-- Orientation and geometric corrections.
-- Before/after comparisons.
-- Derived photo creation.
-- Provenance tracking.
+- M16e extends local adjustments, formats, geometry and print output.
+- M16f evaluates local restoration, enlargement and generative edits.
+- M16g gates optional remote providers on privacy, retention, disclosure and cost approval.
+- M16h adds presets, reviewed batches and multi-source compositions.
+
+**Exit criterion:** Providers pass licensed fixture tests for fidelity, resource limits, provenance, cancellation and recovery. No unapproved disclosure or automatic cloud fallback.
 
 ## M17 — Panorama processing
 

@@ -163,7 +163,9 @@ Use Immich as the authoritative library. Search across permitted assets includin
 ## Curation, editing and future automation
 
 - M15 groups exact and near duplicates separately. Compare bursts, sharpness, exposure and variety. Separate measurements from subjective recommendations. No automatic deletion.
-- M16 reads prior native edits and verifies undo semantics before enabling crop, rotate or mirror. For local enhancements handle exposure, color, perspective, noise, conversion, provenance and metadata disclosure. Preserve the source.
+- EDIT-01 (M11) previews bounded local adjustments. VER-01 (M11) branches, lists and compares session recipes.
+- EDIT-02 (M12) gates native crop, rotate and mirror on reversible prior state. VER-02 (M12–13) preserves lineage, optional grouping and primary selection. VER-03 (M13) verifies distinct derived photos, recovery and non-destructive revert.
+- EDIT-03 (M16) covers advanced local corrections and formats. AI-01 (M16) labels restoration and generative edits. AI-02 requires separate cloud disclosure consent. EDIT-04 covers bounded presets and batches. See [technical specification](TECHNICAL_SPEC.md).
 - M17 locates a set of overlapping photographs using time, place and content. Confirm the selection. Infer order from overlap, align, level, blend, crop and inspect seams. Show a preview and upload an approved derived asset to a designated album. Verify membership and original hashes. Use only synthetic or licensed fixtures in CI.
 - M21 suggests event collections, highlights, labels and photo books. Scheduling, sharing and unattended writes each require separate opt-in.
 

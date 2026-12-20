@@ -12,7 +12,7 @@ The report omits key material, labels, names, emails and UUIDs. `media_access` r
 | search_count | Search inputs except limit and after, no random ordering | Unique permitted count with complete flag. Four pages at most. An incomplete result is a lower bound |
 | library_relations | sheet, category (people, albums or tags), optional name or ID | Up to 50 matching relationships with dates, counts and member IDs on that sheet. Resolve ambiguous names with the user |
 | library_inspect | sheet, optional on_day date | Sheet statistics, locations, folder names, sizes, stacks, live pairs, duplicate candidates and anniversaries |
-| library_capabilities | None | Synthetic feature flags, unavailable processing status and unknown index coverage |
+| library_capabilities | None | Profile feature flags, processing status and unknown index coverage |
 | asset_thumbnail | sheet, number | JPEG up to 320 pixels on its longest side, including video posters |
 | asset_previews | sheet, numbers | One to four distinct previews with dimensions in request order |
 | asset_contact_sheet | sheet | Numbered JPEG with up to five columns |
@@ -32,3 +32,11 @@ Example sequence in a compatible MCP client
 2. Pass the returned sheet to `asset_contact_sheet`.
 3. Call `asset_preview` with the same sheet and `number` 2.
 4. For the next page, pass that sheet as `after` with the original text and limit.
+
+## Synthetic stdio drafts
+
+After selecting photo 2, call `edit_preview` with the sheet, `number=2`, `saturation=0` and `max_edge=320`. The reply contains a JPEG, dimensions and a draft handle. Brightness, contrast and saturation accept 0–200 percent with 100 neutral. The long edge accepts 32–1024 pixels. Clockwise rotation accepts 0, 90, 180 or 270 degrees.
+
+Pass the handle as `parent` to extend a draft. Call `version_list` with the same sheet and number to view handles, parents and recipes. Call `version_compare` with that selection and `version` to see the source preview followed by the draft. Supply `baseline` to compare against another draft of the same photo. A session holds up to 32 drafts with four steps per branch. Selections expire after five minutes or eviction. No photo is saved. These three tools are absent from HTTP and real photo profiles.
+
+See the [grouped tool catalog](TECHNICAL_SPEC.md) for planned names and [capability discovery](TOOL_REGISTRATION.md) for `auth_capabilities`.
