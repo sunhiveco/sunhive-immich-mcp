@@ -1,4 +1,4 @@
-"""Explicit v4 read routes. Production transport is intentionally absent from bootstrap."""
+"""Explicit v4 read routes. The caller supplies an origin-bound transport."""
 
 import asyncio
 from datetime import datetime

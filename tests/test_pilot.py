@@ -1,0 +1,100 @@
+import asyncio
+import sys
+from uuid import UUID
+
+import pytest
+from mcp.shared.memory import create_connected_server_and_client_session
+
+from sunhive_immich import bootstrap
+from sunhive_immich.adapters.profile import Profile
+from sunhive_immich.adapters.restricted import https_client
+from sunhive_immich.domain.photos import Unavailable
+
+BASE = f'host="photos.example.invalid"\nowner="{UUID(int=1)}"\nkey_file="/private/key"\n'
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "http://example.invalid",
+        "example.invalid:443",
+        "a.b/path",
+        "a.b@c.d",
+        "127.0.0.1",
+        "x.y?z",
+        "a.b#c",
+        "a..b",
+    ],
+)
+def test_direct_target_is_only_a_hostname(host):
+    with pytest.raises(Unavailable):
+        https_client(host, "synthetic")
+
+
+@pytest.mark.parametrize("extra", ["port=1234", 'key="value"', "[photos]\napproved=[]"])
+def test_invalid_profile(extra):
+    with pytest.raises(Unavailable):
+        Profile.parse((BASE + extra).encode())
+
+
+@pytest.mark.parametrize(
+    "args", [["--http", "--profile", "pilot"], ["--photos"], ["--config", "/tmp/invalid"]]
+)
+def test_no_accidental_profile(monkeypatch, args):
+    monkeypatch.setattr(sys, "argv", ["mcp", *args])
+    with pytest.raises(SystemExit) as stop:
+        bootstrap.main()
+    assert stop.value.code == 2
+
+
+def test_identity_only_stdio_denies_admin_and_wrong_account(monkeypatch, tmp_path):
+    import httpx
+
+    from sunhive_immich.adapters.demo import OWNER, Demo
+
+    root = tmp_path / "private"
+    root.mkdir(mode=0o700)
+    path = root / "config.toml"
+    secret = root / "key"
+    secret.write_text("synthetic-token")
+    path.write_text(BASE.replace("/private/key", str(secret)).replace(str(UUID(int=1)), str(OWNER)))
+    for p in [path, secret]:
+        p.chmod(0o600)
+    demo = Demo()
+    calls = []
+    admin = True
+    user = OWNER
+
+    def handle(request):
+        calls.append(request.url.path)
+        if request.url.path.endswith("/users/me"):
+            return httpx.Response(200, json={"id": str(user), "isAdmin": admin})
+        return demo(request)
+
+    def connect(host, token, *, identity_only):
+        assert host == "photos.example.invalid" and token == "synthetic-token" and identity_only
+        return httpx.AsyncClient(
+            transport=httpx.MockTransport(handle), base_url="https://demo.invalid/api/"
+        )
+
+    async def test_server(self):
+        nonlocal user, admin
+        async with create_connected_server_and_client_session(self) as session:
+            assert [t.name for t in (await session.list_tools()).tools] == ["verify_identity"]
+            assert (await session.call_tool("verify_identity", {})).isError
+            admin = False
+            user = UUID(int=7)
+            assert (await session.call_tool("verify_identity", {})).isError
+            user = OWNER
+            verified = await session.call_tool("verify_identity", {})
+            assert not verified.isError
+            assert "synthetic-token" not in str(verified)
+            assert calls == ["/api/server/version", "/api/api-keys/me", "/api/users/me"] * 3
+
+    monkeypatch.setattr(bootstrap, "https_client", connect)
+    monkeypatch.setattr(
+        "sunhive_immich.adapters.mcp_server.RedactedMCP.run_stdio_async", test_server
+    )
+    asyncio.run(bootstrap.pilot(path))
+    with pytest.raises(Unavailable):
+        asyncio.run(bootstrap.pilot(path, photos=True))

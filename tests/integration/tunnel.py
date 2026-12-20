@@ -4,6 +4,7 @@ import asyncio
 import os
 import ssl
 import subprocess
+import sys
 import tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -11,6 +12,8 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
 
 from sunhive_immich.adapters.credentials import read_secret
 from sunhive_immich.adapters.restricted import restricted_client
@@ -109,4 +112,32 @@ async def fixture_tunnel(url, secret, expected_owner):
                     pass
                 else:
                     raise AssertionError("unexpected route accepted")
-                yield client
+                profile = root / "config.toml"
+                profile.touch(mode=0o600)
+                profile.write_text(
+                    f'port={port}\nca_file="{cert}"\nowner="{expected_owner}"\nkey_file="{secret_path}"\n'
+                )
+                async with pilot_session(profile) as session:
+                    assert [t.name for t in (await session.list_tools()).tools] == [
+                        "verify_identity"
+                    ]
+                    reply = await session.call_tool("verify_identity", {})
+                    assert not reply.isError and reply.structuredContent["media_access"] is False
+                    assert secret not in str(reply) and str(expected_owner) not in str(reply)
+                    assert (await session.call_tool("search_photos", {})).isError
+                yield client, profile
+
+
+@asynccontextmanager
+async def pilot_session(profile, *, photos=False):
+    args = ["-m", "sunhive_immich.bootstrap", "--profile", "pilot", "--config", str(profile)]
+    if photos:
+        args.append("--photos")
+    params = StdioServerParameters(command=sys.executable, args=args)
+    async with (
+        asyncio.timeout(60),
+        stdio_client(params) as streams,
+        ClientSession(*streams) as session,
+    ):
+        await session.initialize()
+        yield session

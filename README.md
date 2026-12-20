@@ -1,6 +1,6 @@
 # SunHive Immich MCP
 
-Search a photo collection, see a numbered contact sheet, then inspect a pick by number. This independent Python MCP server is an early **synthetic demo**. No Immich account, API key, photo mount or network service is required. The executable cannot connect to a real library.
+Search a photo collection, see a numbered contact sheet, then inspect a pick by number. This independent Python MCP server is an early **synthetic demo**. No Immich account, API key, photo mount or network service is required. The optional [local stdio pilot](docs/PILOT.md) starts with identity verification only.
 
 ## Try the demo
 
@@ -30,7 +30,7 @@ Ask the client to search for **sunset**, show a contact sheet and enlarge photo 
 
 See [M9 validation](docs/M9.md) for the isolated Docker demo, client setup and authentication plan.
 
-Nine read-only [tools](docs/MCP_TOOLS.md) exercise a subset of the [Immich v4.0.0 contract](https://github.com/immich-app/immich/blob/v4.0.0/open-api/immich-openapi-specs.json). Use stdio or [authenticated loopback HTTP](docs/HTTP.md). Search, count, explore relationships on a selection and compare up to four previews. Hosted CI checks the read adapter against [disposable Immich](docs/INTEGRATION.md). Live access, real ML validation and writes remain on the [roadmap](docs/ROADMAP.md).
+Nine read-only [tools](docs/MCP_TOOLS.md) exercise a subset of the [Immich v4.0.0 contract](https://github.com/immich-app/immich/blob/v4.0.0/open-api/immich-openapi-specs.json). Use stdio or [authenticated loopback HTTP](docs/HTTP.md). Search, count, explore relationships on a selection and compare up to four previews. Hosted CI checks the read adapter against [disposable Immich](docs/INTEGRATION.md). Remote OAuth and writes remain on the [roadmap](docs/ROADMAP.md).
 
 - [Product requirements](docs/PRODUCT_REQUIREMENTS.md) and [feature inventory](docs/FEATURE_PARITY.md)
 - [Architecture](docs/ARCHITECTURE.md) and [decision records](docs/decisions/0001-boundaries.md)

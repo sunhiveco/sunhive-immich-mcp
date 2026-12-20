@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from datetime import date
 from typing import Annotated, Any, Literal
@@ -84,8 +84,26 @@ class RedactedMCP(FastMCP):
             ) from None
 
 
+def identity_server(check: Callable[[], Awaitable[dict[str, object]]]) -> FastMCP:
+    app = RedactedMCP("SunHive Immich identity only", log_level="ERROR")
+
+    @app.tool(
+        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True)
+    )
+    async def verify_identity() -> dict[str, object]:
+        """Verify v4, the configured non-admin identity and exact permission set. No media access."""
+        return await check()
+
+    return app
+
+
 def server(browse: Browse) -> FastMCP:
-    app = RedactedMCP("SunHive Immich MCP (synthetic)", log_level="ERROR")
+    live = browse.scope.approved_assets is not None
+    app = RedactedMCP(
+        "SunHive Immich MCP (pilot)" if live else "SunHive Immich MCP (synthetic)",
+        log_level="ERROR",
+    )
+    read = READ.model_copy(update={"openWorldHint": live})
     limit = asyncio.Semaphore(2)
     sessions: WeakKeyDictionary[object, Browse] = WeakKeyDictionary()
 
@@ -107,7 +125,7 @@ def server(browse: Browse) -> FastMCP:
                 "Unavailable selection, unsupported filters or expired request. Check capabilities and repeat the search."
             ) from None
 
-    @app.tool(annotations=READ)
+    @app.tool(annotations=read)
     async def search_photos(
         text: Annotated[str, Field(max_length=200)] = "",
         favorites: bool = False,
@@ -116,13 +134,13 @@ def server(browse: Browse) -> FastMCP:
         after: Handle | None = None,
         filters: Filters | None = None,
     ) -> dict[str, object]:
-        """Search demo scenes. Repeat filters with after=sheet for more. Dates require an IANA timezone. IDs match all."""
+        """Search allowed photos. Repeat filters with after=sheet for more. Dates require an IANA timezone. IDs match all."""
         async with bounded():
             return await current().search(
                 (filters or Filters()).query(text, favorites, unfiled, limit), after
             )
 
-    @app.tool(annotations=READ)
+    @app.tool(annotations=read)
     async def count_photos(
         text: Annotated[str, Field(max_length=200)] = "",
         favorites: bool = False,
@@ -133,13 +151,13 @@ def server(browse: Browse) -> FastMCP:
         async with bounded():
             return await current().count((filters or Filters()).query(text, favorites, unfiled, 25))
 
-    @app.tool(annotations=READ)
+    @app.tool(annotations=read)
     async def inspect_library(sheet: Handle, on_day: date | None = None) -> dict[str, object]:
         """Summarize this sheet only, including activity, places, stacks, duplicates and anniversaries."""
         async with bounded():
             return summarize(await current().selection(sheet), on_day)
 
-    @app.tool(annotations=READ)
+    @app.tool(annotations=read)
     async def list_relations(
         sheet: Handle,
         category: Literal["people", "albums", "tags"],
@@ -150,9 +168,9 @@ def server(browse: Browse) -> FastMCP:
             rows = catalog(await current().selection(sheet), category, name)
             return {"matches": rows[:50], "truncated": len(rows) > 50, "scope": "sheet"}
 
-    @app.tool(annotations=READ)
+    @app.tool(annotations=read)
     async def get_capabilities() -> dict[str, object]:
-        """Report synthetic capabilities. No server-wide job counts or indexing totals."""
+        """Report available capabilities. No server-wide job counts or indexing totals."""
         async with bounded():
             return {
                 "source": "restricted"
@@ -172,25 +190,25 @@ def server(browse: Browse) -> FastMCP:
             TextContent(type="text", text=f"{width} × {height} pixels"),
         ]
 
-    @app.tool(annotations=READ)
+    @app.tool(annotations=read)
     async def get_contact_sheet(sheet: Handle) -> list[ImageContent | TextContent]:
         """Display numbered thumbnails on a nonempty selection for up to five minutes."""
         async with bounded():
             return picture(await current().image(sheet))
 
-    @app.tool(annotations=READ)
+    @app.tool(annotations=read)
     async def get_thumbnail(sheet: Handle, number: Number) -> list[ImageContent | TextContent]:
         """Show a single thumbnail or video poster from a search page."""
         async with bounded():
             return picture(await current().image(sheet, number, thumbnail=True))
 
-    @app.tool(annotations=READ)
+    @app.tool(annotations=read)
     async def get_preview(sheet: Handle, number: Number) -> list[ImageContent | TextContent]:
         """Show a larger rendition for a one-based selection."""
         async with bounded():
             return picture(await current().image(sheet, number))
 
-    @app.tool(annotations=READ)
+    @app.tool(annotations=read)
     async def get_previews(
         sheet: Handle, numbers: Annotated[list[Number], Field(min_length=1, max_length=4)]
     ) -> list[ImageContent | TextContent]:

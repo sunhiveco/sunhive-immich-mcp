@@ -1,4 +1,4 @@
-"""Explicit file reader for adapter harnesses. No implicit home path or live CLI mode."""
+"""Owner-only, bounded local profile and credential readers."""
 
 import os
 import stat
@@ -7,7 +7,7 @@ from pathlib import Path
 from sunhive_immich.domain.photos import Unavailable
 
 
-def read_secret(path: Path) -> str:
+def read_private(path: Path, limit: int = 16384) -> bytes:
     try:
         if not path.is_absolute() or path.resolve(strict=True) != path:
             raise Unavailable
@@ -24,12 +24,19 @@ def read_secret(path: Path) -> str:
                 or s.st_mode & 0o077
             ):
                 raise Unavailable
-            raw = stream.read(4097)
-            if len(raw) > 4096:
+            raw = stream.read(limit + 1)
+            if len(raw) > limit:
                 raise Unavailable
-            token = raw.decode("ascii").removesuffix("\n")
-            if not token or not all(33 <= ord(c) <= 126 for c in token):
-                raise Unavailable
-            return token
+            return raw
     except (OSError, ValueError, RuntimeError, AttributeError):
         raise Unavailable from None
+
+
+def read_secret(path: Path) -> str:
+    try:
+        token = read_private(path, 4096).decode("ascii").removesuffix("\n")
+    except ValueError:
+        raise Unavailable from None
+    if not token or not all(33 <= ord(c) <= 126 for c in token):
+        raise Unavailable
+    return token
