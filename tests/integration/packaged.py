@@ -34,7 +34,7 @@ async def main():
         ClientSession(*streams) as client,
     ):
         await client.initialize()
-        assert len((await client.list_tools()).tools) == 12
+        assert len((await client.list_tools()).tools) == 14
         print(f"Startup and tool list {(perf_counter() - started) * 1000:.0f} ms")
         results = {}
         for _ in range(6):

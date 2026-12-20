@@ -176,9 +176,15 @@ class CapabilityMCP(RedactedMCP):
 
 
 def server(
-    browse: Browse, *, processor: Processor | None = None, registry: Registry | None = None
+    browse: Browse,
+    *,
+    processor: Processor | None = None,
+    registry: Registry | None = None,
+    extensions: Callable[..., None] | None = None,
 ) -> FastMCP:
     live = browse.scope.approved_assets is not None
+    if extensions is not None and (live or processor is None or registry is not None):
+        raise Unavailable
     read = READ.model_copy(update={"openWorldHint": live})
     limit = asyncio.Semaphore(2)
     sessions: WeakKeyDictionary[object, Browse] = WeakKeyDictionary()
@@ -282,7 +288,7 @@ def server(
                 if processor is not None and not live
                 else "not authorized",
                 "index_coverage": "unknown",
-                "writes": False,
+                "writes": extensions is not None,
             }
 
     def picture(data: bytes) -> list[ImageContent | TextContent]:
@@ -342,6 +348,16 @@ def server(
             saturation: Percent = 100,
             rotation: Literal[0, 90, 180, 270] = 0,
             parent: Handle | None = None,
+            preset: Literal[
+                "natural", "vivid", "monochrome", "restore", "warm", "cool"
+            ] = "natural",
+            warmth: Annotated[int, Field(strict=True, ge=-100, le=100)] = 0,
+            shadows: Annotated[int, Field(strict=True, ge=-100, le=100)] = 0,
+            highlights: Annotated[int, Field(strict=True, ge=-100, le=100)] = 0,
+            sharpness: Percent = 100,
+            straighten: Annotated[int, Field(strict=True, ge=-15, le=15)] = 0,
+            mirror: bool = False,
+            crop: tuple[int, int, int, int] = (0, 0, 100, 100),
         ) -> list[ImageContent | TextContent]:
             """Preview a session draft. Percentages default to 100. Rotation is clockwise. Optionally extend a parent draft."""
             async with bounded():
@@ -349,7 +365,21 @@ def server(
                     current(),
                     sheet,
                     number,
-                    EditRecipe(max_edge, brightness, contrast, saturation, rotation),
+                    EditRecipe(
+                        max_edge,
+                        brightness,
+                        contrast,
+                        saturation,
+                        rotation,
+                        preset=preset,
+                        warmth=warmth,
+                        shadows=shadows,
+                        highlights=highlights,
+                        sharpness=sharpness,
+                        straighten=straighten,
+                        mirror=mirror,
+                        crop=crop,
+                    ),
                     parent,
                 )
                 return [*picture(image), TextContent(type="text", text=f"Draft {handle}")]
@@ -368,5 +398,39 @@ def server(
             async with bounded():
                 before, after = await drafts().compare(current(), sheet, number, version, baseline)
                 return [*picture(before), *picture(after)]
+
+        async def sources(sheet: str, numbers: list[int]) -> list[bytes]:
+            if len(set(numbers)) != len(numbers):
+                raise Unavailable
+            return [await current().image(sheet, n) for n in numbers]
+
+        @app.tool(annotations=read)
+        async def edit_compose(
+            sheet: Handle,
+            numbers: Annotated[list[Number], Field(min_length=2, max_length=4)],
+            mode: Literal["panorama", "collage", "fusion"] = "collage",
+        ) -> list[ImageContent | TextContent]:
+            """Preview a collage, horizontal panorama or exposure fusion of aligned shots."""
+            async with bounded():
+                output = await engine.compose(await sources(sheet, numbers), mode)
+                await current().selection(sheet)
+                return picture(output)
+
+        @app.tool(annotations=read)
+        async def edit_batch(
+            sheet: Handle,
+            numbers: Annotated[list[Number], Field(min_length=1, max_length=4)],
+            preset: Literal["natural", "vivid", "monochrome", "restore", "warm", "cool"],
+        ) -> list[ImageContent | TextContent]:
+            """Preview the same preset on up to four distinct picks in selection order."""
+            async with bounded():
+                outputs = await engine.batch(
+                    await sources(sheet, numbers), EditRecipe(preset=preset)
+                )
+                await current().selection(sheet)
+                return [part for output in outputs for part in picture(output)]
+
+        if extensions is not None:
+            extensions(app, current, bounded, read, drafts)
 
     return app

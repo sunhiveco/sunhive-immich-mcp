@@ -25,6 +25,8 @@ def test_stdio_round_trip():
             tools = (await client.list_tools()).tools
             assert {t.name for t in tools} == {
                 "edit_preview",
+                "edit_batch",
+                "edit_compose",
                 "version_list",
                 "version_compare",
                 "search_photos",

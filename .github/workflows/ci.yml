@@ -8,7 +8,7 @@ on:
         description: Focus for the combined development branch
         type: choice
         required: true
-        options: [access, operations, processing, discovery, transport]
+        options: [workbench, access, operations, processing, discovery, transport]
 permissions:
   contents: read
 jobs:
@@ -37,10 +37,11 @@ jobs:
           FOCUS: ${{ inputs.focus }}
         run: |
           case "$FOCUS" in
+            workbench) set -- tests/test_{workbench,organization,curation,processing,enhancement,disposable_transfer}.py ;;
             access) set -- tests/test_{pilot,policy,registry,restricted}.py ;;
-            operations) set -- tests/test_operations.py ;;
+            operations) set -- tests/test_{operations,organization,workbench}.py ;;
             processing) set -- tests/test_{processing,render,stdio}.py ;;
-            discovery) set -- tests/test_{demo,discovery,read_contract}.py ;;
+            discovery) set -- tests/test_{demo,discovery,read_contract,curation}.py ;;
             transport) set -- tests/test_{http,stdio}.py ;;
             *) exit 2 ;;
           esac

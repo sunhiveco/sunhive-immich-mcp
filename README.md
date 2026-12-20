@@ -26,11 +26,15 @@ The process waits for an MCP client on standard input. To use it with a client s
 
 Ask the client to search for **sunset**, show a contact sheet and enlarge photo **02**. The ten generated scenes use simple word matching. Other useful words include `beach`, `city`, `mountain` and `lake`. Stop the client and remove its server entry to disable the demo. No session state persists.
 
+## Explore more with generated images
+
+Add `--workbench` to the stdio arguments for [local version storage, transfer verification and organization](docs/WORKBENCH.md). Try a [photo book plan](docs/CURATION.md) or a before-and-after comparison. Workbench changes require local review for saving versions and changing generated records. This mode cannot connect to a real library.
+
 ## Project status
 
 See [M9 validation](docs/M9.md) for the isolated Docker demo, client setup and authentication plan.
 
-Synthetic stdio adds three draft tools to preview an edit, list versions and compare results. Try asking for a black-and-white version of photo 02 and compare it with the source. See the [technical specification](docs/TECHNICAL_SPEC.md) and [permission-aware discovery](docs/TOOL_REGISTRATION.md).
+Synthetic stdio adds five tools to preview edits, list and compare drafts, apply a preset to several pictures and compose images. Try asking for a black-and-white version of photo 02 and compare it with the source. See the [technical specification](docs/TECHNICAL_SPEC.md) and [permission-aware discovery](docs/TOOL_REGISTRATION.md).
 
 Nine shared read-only [tools](docs/MCP_TOOLS.md) exercise a subset of the [Immich v4.0.0 contract](https://github.com/immich-app/immich/blob/v4.0.0/open-api/immich-openapi-specs.json). Use stdio or [authenticated loopback HTTP](docs/HTTP.md). Search, count, explore relationships on a selection and compare up to four previews. Hosted CI checks the read adapter against [disposable Immich](docs/INTEGRATION.md). Remote OAuth and writes remain on the [roadmap](docs/ROADMAP.md).
 

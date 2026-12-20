@@ -66,7 +66,7 @@ class Operations:
             if inverse is not None and (
                 inverse.target != change.target
                 or inverse.action != change.action
-                or change.action not in {Action.RENAME_ALBUM, Action.FAVORITE}
+                or change.action not in {Action.RENAME_ALBUM, Action.FAVORITE, Action.ORGANIZE}
             ):
                 raise Refused
             return state

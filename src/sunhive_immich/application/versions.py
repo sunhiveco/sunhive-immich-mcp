@@ -1,10 +1,12 @@
 """Ephemeral demo recipes. No file paths, original downloads or image cache."""
 
+import json
 from dataclasses import asdict, dataclass
 from secrets import token_urlsafe
 
 from sunhive_immich.application.browse import Browse
 from sunhive_immich.application.processing import Processor
+from sunhive_immich.domain.archive import Rendition, digest
 from sunhive_immich.domain.photos import Unavailable
 from sunhive_immich.domain.processing import EditRecipe
 
@@ -79,3 +81,20 @@ class Versions:
         after = await self._render(source, selected.steps)
         await browse.selection(sheet)
         return before, after
+
+    async def export_branch(
+        self, browse: Browse, sheet: str, number: int, version: str
+    ) -> tuple[Rendition, ...]:
+        branch = self._find(sheet, number, version)
+        image = await browse.image(sheet, number)
+        root = digest(image)
+        source = (await browse.selection(sheet))[number - 1].id
+        records = []
+        recipes: list[str] = []
+        for step in branch.steps:
+            recipes.append(json.dumps(asdict(step), sort_keys=True, separators=(",", ":")))
+            image = await self.processor.preview(image, step)
+            records.append(Rendition(source, root, image, tuple(recipes)))
+        await browse.selection(sheet)
+        self._find(sheet, number, version)
+        return tuple(records)

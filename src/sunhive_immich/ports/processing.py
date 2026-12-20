@@ -1,8 +1,9 @@
 from typing import Protocol
 
-from sunhive_immich.domain.processing import EditRecipe
+from sunhive_immich.domain.processing import Composition, EditRecipe
 
 
 class PreviewWorker(Protocol):
     async def edit(self, jpeg: bytes, recipe: EditRecipe) -> bytes: ...
+    async def compose(self, jpegs: list[bytes], mode: Composition) -> bytes: ...
     async def probe(self) -> bool: ...

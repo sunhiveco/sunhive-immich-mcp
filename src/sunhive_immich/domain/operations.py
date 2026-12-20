@@ -8,6 +8,7 @@ from uuid import UUID
 class Action(StrEnum):
     RENAME_ALBUM = "rename_album"
     FAVORITE = "favorite"
+    ORGANIZE = "organize"
     EXPORT = "export"
     UPLOAD = "upload"
     SAVE_VERSION = "save_version"

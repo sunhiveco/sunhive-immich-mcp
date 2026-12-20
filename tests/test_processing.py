@@ -29,6 +29,14 @@ def sample():
         {"saturation": 1.5},
         {"rotation": 45},
         {"rotation": False},
+        {"crop": (60, 0, 50, 100)},
+        {"crop": (0, 0, 101, 100)},
+        {"preset": "unknown"},
+        {"mirror": 1},
+        {"sharpness": 201},
+        {"warmth": -101},
+        {"highlights": 101},
+        {"straighten": 16},
     ],
 )
 def test_recipe_is_bounded(options):
@@ -132,5 +140,82 @@ def test_rejects_non_jpeg_or_oversized_preview():
         for value in (b"", b"not an image", b"\xff\xd8" + b"x" * 1_500_000):
             with pytest.raises(Unavailable):
                 await processor.preview(value, EditRecipe())
+
+    asyncio.run(flow())
+
+
+def encode_sample(image):
+    data = io.BytesIO()
+    image.save(data, format="JPEG", quality=95)
+    return data.getvalue()
+
+
+def test_batch_edits_and_geometry():
+    async def flow():
+        worker = Processor(Renderer())
+        sources = [sample(), sample()]
+        outputs = await worker.batch(
+            sources,
+            EditRecipe(preset="monochrome", mirror=True, crop=(25, 0, 75, 100), sharpness=130),
+        )
+        assert len(outputs) == 2
+        assert outputs[0] == outputs[1]
+        with Image.open(io.BytesIO(outputs[0])) as im:
+            assert im.size == (80, 80)
+            pixel = im.getpixel((0, 0))
+            assert max(pixel) - min(pixel) < 3
+            assert not im.getexif()
+        warm = await worker.preview(
+            sample(), EditRecipe(preset="warm", straighten=5, shadows=5, highlights=-5)
+        )
+        cool = await worker.preview(
+            sample(), EditRecipe(preset="cool", straighten=5, shadows=5, highlights=-5)
+        )
+        with Image.open(io.BytesIO(warm)) as a, Image.open(io.BytesIO(cool)) as b:
+            assert a.width < 160 and a.height < 80
+            assert a.getpixel((10, 10))[0] > b.getpixel((10, 10))[0]
+        with pytest.raises(Unavailable):
+            await worker.batch(sources + [b"\xff\xd8invalid"], EditRecipe())
+        with pytest.raises(Unavailable):
+            await worker.batch([sample()] * 5, EditRecipe())
+
+    asyncio.run(flow())
+
+
+def test_panorama_auto_order_and_fusion():
+    import random
+
+    from PIL import ImageEnhance
+
+    async def flow():
+        worker = Processor(Renderer())
+        scene = Image.frombytes("L", (240, 96), random.Random(5).randbytes(240 * 96))
+        left = scene.crop((0, 0, 160, 96))
+        right = scene.crop((80, 0, 240, 96))
+        panorama = await worker.compose([encode_sample(right), encode_sample(left)], "panorama")
+        with Image.open(io.BytesIO(panorama)) as image:
+            assert image.size == scene.size
+            assert abs(image.convert("L").getpixel((20, 50)) - scene.getpixel((20, 50))) < 20
+        dark = ImageEnhance.Brightness(left).enhance(0.65)
+        fusion = await worker.compose([encode_sample(left), encode_sample(dark)], "fusion")
+        assert Renderer.dimensions(fusion) == left.size
+        with pytest.raises(Unavailable):
+            await worker.compose([encode_sample(left), encode_sample(right)], "fusion")
+
+    asyncio.run(flow())
+
+
+def test_composition_guards():
+    async def flow():
+        worker = Processor(Renderer())
+        for mode in ("panorama", "fusion"):
+            with pytest.raises(Unavailable):
+                await worker.compose([sample(), sample()], mode)
+        for count in (1, 5):
+            with pytest.raises(Unavailable):
+                await worker.compose([sample()] * count, "collage")
+        sheet = await worker.compose([sample()] * 3, "collage")
+        assert Renderer.dimensions(sheet) == (1024, 1024)
+        assert b"synthetic marker" not in sheet
 
     asyncio.run(flow())

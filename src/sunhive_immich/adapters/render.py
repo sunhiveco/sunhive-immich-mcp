@@ -6,17 +6,29 @@ import re
 import struct
 import subprocess
 import sys
-from math import ceil
+from itertools import pairwise, permutations
+from math import ceil, cos, radians, sin, sqrt
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PIL import Image, ImageCms, ImageDraw, ImageEnhance, ImageFont, ImageOps
+from PIL import (
+    Image,
+    ImageCms,
+    ImageDraw,
+    ImageEnhance,
+    ImageFilter,
+    ImageFont,
+    ImageOps,
+    ImageStat,
+)
 
 if TYPE_CHECKING:
-    from sunhive_immich.domain.processing import EditRecipe
+    from sunhive_immich.domain.processing import Composition, EditRecipe
 
-# Fixed binary protocol. Edge, brightness, contrast, saturation, clockwise quarter turns.
-_EDIT = struct.Struct(">HBBBB")
+# Header order matches the domain recipe. Rotation uses clockwise quarter turns.
+_EDIT = struct.Struct(">HBBBBBbbbBbB4B")
+_PRESETS = ("natural", "vivid", "monochrome", "restore", "warm", "cool")
+_COMPOSE = ("panorama", "collage", "fusion")
 _MAX_OUTPUT = 1_500_000
 _MAX_PROFILE = 512_000
 _BACKGROUND = "#142233"
@@ -53,9 +65,33 @@ class Renderer:
             recipe.contrast,
             recipe.saturation,
             recipe.rotation // 90,
+            _PRESETS.index(recipe.preset),
+            recipe.warmth,
+            recipe.shadows,
+            recipe.highlights,
+            recipe.sharpness,
+            recipe.straighten,
+            int(recipe.mirror),
+            *recipe.crop,
         )
         payload = header + len(jpeg).to_bytes(4) + jpeg
-        output = await self._run("edit", payload)
+        return await self._jpeg("edit", payload)
+
+    async def compose(self, jpegs: list[bytes], mode: "Composition") -> bytes:
+        from sunhive_immich.domain.photos import Unavailable
+
+        if (
+            mode not in _COMPOSE
+            or not 2 <= len(jpegs) <= 4
+            or any(not 0 < len(j) <= _MAX_OUTPUT for j in jpegs)
+        ):
+            raise Unavailable
+        return await self._jpeg(mode, b"".join(len(j).to_bytes(4) + j for j in jpegs))
+
+    async def _jpeg(self, mode: str, payload: bytes) -> bytes:
+        from sunhive_immich.domain.photos import Unavailable
+
+        output = await self._run(mode, payload)
         if not output.startswith(b"\xff\xd8") or not output.endswith(b"\xff\xd9"):
             raise Unavailable
         return output
@@ -225,7 +261,34 @@ def _encode(output: Image.Image) -> bytes:
 
 
 def _edit(header: bytes, frame: bytes) -> bytes:
-    edge, brightness, contrast, saturation, turns = _EDIT.unpack(header)
+    (
+        edge,
+        brightness,
+        contrast,
+        saturation,
+        turns,
+        preset,
+        warmth,
+        shadows,
+        highlights,
+        sharpness,
+        straighten,
+        mirror,
+        x1,
+        y1,
+        x2,
+        y2,
+    ) = _EDIT.unpack(header)
+    if (
+        preset >= len(_PRESETS)
+        or max(abs(warmth), abs(shadows), abs(highlights)) > 100
+        or sharpness > 200
+        or abs(straighten) > 15
+        or mirror > 1
+        or not x1 < x2 <= 100
+        or not y1 < y2 <= 100
+    ):
+        raise ValueError
     if not (32 <= edge <= 1024 and max(brightness, contrast, saturation) <= 200 and turns <= 3):
         raise ValueError
     if not frame.startswith(b"\xff\xd8"):
@@ -233,6 +296,42 @@ def _edit(header: bytes, frame: bytes) -> bytes:
     photo = _decode(frame, False)
     if turns:
         photo = photo.rotate(-90 * turns, expand=True)
+    if mirror:
+        photo = ImageOps.mirror(photo)
+    if straighten:
+        w, h = photo.size
+        theta = radians(abs(straighten))
+        factor = cos(theta) + max(w / h, h / w) * sin(theta)
+        half_w, half_h = int(w / (2 * factor)), int(h / (2 * factor))
+        if min(half_w, half_h) < 1:
+            raise ValueError
+        photo = photo.rotate(-straighten, Image.Resampling.BICUBIC).crop(
+            (w // 2 - half_w, h // 2 - half_h, w // 2 + half_w, h // 2 + half_h)
+        )
+    w, h = photo.size
+    photo = photo.crop((x1 * w // 100, y1 * h // 100, ceil(x2 * w / 100), ceil(y2 * h / 100)))
+    name = _PRESETS[preset]
+    if name == "restore":
+        photo = ImageOps.autocontrast(
+            photo.filter(ImageFilter.MedianFilter(3)), cutoff=1, preserve_tone=True
+        )
+    elif name == "monochrome":
+        photo = photo.convert("L").convert("RGB")
+    elif name == "vivid":
+        saturation = min(200, round(saturation * 1.2))
+        contrast = min(200, round(contrast * 1.1))
+    warmth = max(-100, min(100, warmth + {"warm": 35, "cool": -35}.get(name, 0)))
+    if warmth or shadows or highlights:
+        # Bell-shaped curves preserve black and white while targeting either end.
+        palette = []
+        for channel in (1, 0, -1):
+            for value in range(256):
+                t = value / 255
+                adjustment = (
+                    (shadows * (1 - t) + highlights * t + channel * warmth * 0.35) * 4 * t * (1 - t)
+                )
+                palette.append(max(0, min(255, round(value + adjustment))))
+        photo = photo.point(palette)
     if brightness != 100:
         photo = ImageEnhance.Brightness(photo).enhance(brightness / 100)
     if contrast != 100:
@@ -240,7 +339,129 @@ def _edit(header: bytes, frame: bytes) -> bytes:
     if saturation != 100:
         photo = ImageEnhance.Color(photo).enhance(saturation / 100)
     photo.thumbnail((edge, edge), Image.Resampling.LANCZOS)
+    if sharpness != 100:
+        photo = ImageEnhance.Sharpness(photo).enhance(sharpness / 100)
     return _encode(photo)
+
+
+def _score(left: bytes, right: bytes, width: int, height: int, dx: int, dy: int) -> float:
+    """Sample normalized correlation over the overlap at a proposed translation."""
+    a = b = aa = bb = ab = n = 0
+    for y in range(max(0, dy), min(height, height + dy), max(1, (height - abs(dy)) // 10)):
+        for x in range(dx, width, max(1, (width - dx) // 12)):
+            luma = left[y * width + x]
+            other = right[(y - dy) * width + x - dx]
+            a += luma
+            b += other
+            aa += luma * luma
+            bb += other * other
+            ab += luma * other
+            n += 1
+    va, vb = n * aa - a * a, n * bb - b * b
+    if n == 0 or min(va, vb) < 16 * n * n:
+        return -1.0
+    return (n * ab - a * b) / sqrt(va * vb)
+
+
+def _match(left: bytes, right: bytes) -> tuple[float, int, int] | None:
+    candidates = [
+        (_score(left, right, 80, 48, x, y), x, y) for x in range(16, 65) for y in range(-3, 4)
+    ]
+    best = max(candidates)
+    score, dx, dy = best
+    if score < 0.75 or any(
+        s >= score - 0.025 and (abs(x - dx) > 2 or abs(y - dy) > 2) for s, x, y in candidates
+    ):
+        return None
+    return best
+
+
+def _panorama(images: list[Image.Image], small: list[bytes]) -> Image.Image:
+    edges = {}
+    indices = range(len(images))
+    for i, j in permutations(indices, 2):
+        match = _match(small[i], small[j])
+        if match is not None:
+            edges[i, j] = match
+    paths = sorted(
+        (sum(edges[k][0] for k in pairwise(path)), path)
+        for path in permutations(indices)
+        if all(k in edges for k in pairwise(path))
+    )
+    if not paths or (len(paths) > 1 and paths[-1][0] - paths[-2][0] < 0.04):
+        raise ValueError
+    order = paths[-1][1]
+    w, h = images[0].size
+    grays = [im.convert("L").tobytes() for im in images]
+    positions = [(0, 0)]
+    for i, j in pairwise(order):
+        _, sx, sy = edges[i, j]
+        dx, dy = round(sx * w / 80), round(sy * h / 48)
+        step = max(1, w // 160, h // 96)
+        while True:
+            score, dx, dy = max(
+                (_score(grays[i], grays[j], w, h, x, y), x, y)
+                for x in range(dx - 2 * step, dx + 2 * step + 1, step)
+                for y in range(dy - 2 * step, dy + 2 * step + 1, step)
+                if w * 0.15 <= x <= w * 0.85 and abs(y) <= h * 0.1
+            )
+            if step == 1:
+                break
+            step //= 2
+        if score < 0.82:
+            raise ValueError
+        px, py = positions[-1]
+        positions.append((px + dx, py + dy))
+    top = max(y for _, y in positions)
+    bottom = min(y + h for _, y in positions)
+    height = bottom - top
+    result = Image.new("RGB", (positions[-1][0] + w, height))
+    end = 0
+    for index, (x, y) in zip(order, positions, strict=True):
+        tile = images[index].crop((0, top - y, w, bottom - y))
+        overlap = end - x
+        if overlap > 0:
+            area = (x, 0, end, height)
+            patch = (0, 0, overlap, height)
+            before = result.crop(area)
+            old = ImageStat.Stat(before.convert("L")).mean[0]
+            new = ImageStat.Stat(tile.crop(patch).convert("L")).mean[0]
+            tile = ImageEnhance.Brightness(tile).enhance(min(1.25, max(0.8, old / max(1, new))))
+            ramp = bytes(round(255 * i / (overlap - 1)) for i in range(overlap))
+            mask = Image.frombytes("L", (overlap, 1), ramp).resize((overlap, height))
+            tile.paste(Image.composite(tile.crop(patch), before, mask), (0, 0))
+        result.paste(tile, (x, 0))
+        end = x + w
+    return result
+
+
+def _compose(images: list[Image.Image], mode: str) -> bytes:
+    if mode == "collage":
+        output = Image.new("RGB", (1024, 512 * ceil(len(images) / 2)), _BACKGROUND)
+        for i, im in enumerate(images):
+            im.thumbnail((504, 504), Image.Resampling.LANCZOS)
+            output.paste(
+                im, (512 * (i % 2) + (512 - im.width) // 2, 512 * (i // 2) + (512 - im.height) // 2)
+            )
+    else:
+        if len({im.size for im in images}) != 1 or min(images[0].size) < 48:
+            raise ValueError
+        small = [im.convert("L").resize((80, 48)).tobytes() for im in images]
+        if mode == "panorama":
+            output = _panorama(images, small)
+        elif mode == "fusion":
+            if any(_score(small[0], other, 80, 48, 0, 0) < 0.92 for other in small[1:]):
+                raise ValueError
+            # Use darker frames for highlights, brighter frames for shadows.
+            ordered = sorted(images, key=lambda im: ImageStat.Stat(im.convert("L")).mean[0])
+            output = ordered[0]
+            for brighter in ordered[1:]:
+                mask = brighter.convert("L").filter(ImageFilter.GaussianBlur(2))
+                output = Image.composite(output, brighter, mask)
+        else:
+            raise ValueError
+    output.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+    return _encode(output)
 
 
 def _worker() -> None:
@@ -262,22 +483,31 @@ def _worker() -> None:
     mode = sys.argv[1]
     if mode == "probe":
         sample = _encode(Image.new("RGB", (2, 1)))
-        if _decode(_edit(_EDIT.pack(32, 100, 100, 0, 1), sample), False).size != (1, 2):
+        if _decode(
+            _edit(_EDIT.pack(32, 100, 100, 0, 1, 0, 0, 0, 0, 100, 0, 0, 0, 0, 100, 100), sample),
+            False,
+        ).size != (1, 2):
             raise ValueError
         sys.stdout.buffer.write(b"ok")
         return
-    if mode not in ("sheet", "thumbnail", "preview", "edit"):
+    if mode not in ("sheet", "thumbnail", "preview", "edit", *_COMPOSE):
         raise ValueError
     recipe = sys.stdin.buffer.read(_EDIT.size) if mode == "edit" else None
     sheet = mode == "sheet"
     thumbnail = sys.argv[1] == "thumbnail"
     frames: list[bytes] = []
-    cap = 300_000 if sheet or thumbnail else _MAX_OUTPUT if recipe is not None else 4_000_000
+    cap = (
+        300_000
+        if sheet or thumbnail
+        else _MAX_OUTPUT
+        if recipe is not None or mode in _COMPOSE
+        else 4_000_000
+    )
     while header := sys.stdin.buffer.read(4):
         length = int.from_bytes(header)
         if len(header) != 4 or not 0 < length <= cap:
             raise ValueError
-        if len(frames) >= (25 if sheet else 1):
+        if len(frames) >= (25 if sheet else 4 if mode in _COMPOSE else 1):
             raise ValueError
         frame = sys.stdin.buffer.read(length)
         if len(frame) != length:
@@ -285,7 +515,14 @@ def _worker() -> None:
         frames.append(frame)
     if not frames:
         raise ValueError
-    output = _edit(recipe, frames[0]) if recipe is not None else _render(frames, sheet, thumbnail)
+    if mode in _COMPOSE:
+        if len(frames) < 2 or any(not f.startswith(b"\xff\xd8") for f in frames):
+            raise ValueError
+        output = _compose([_decode(f, False) for f in frames], mode)
+    else:
+        output = (
+            _edit(recipe, frames[0]) if recipe is not None else _render(frames, sheet, thumbnail)
+        )
     sys.stdout.buffer.write(output)
 
 

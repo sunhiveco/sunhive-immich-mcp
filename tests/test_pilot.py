@@ -190,3 +190,36 @@ def test_whoami_reports_scope_changes_without_granting_access():
                 assert (await session.call_tool("auth_whoami", {})).isError
 
     asyncio.run(scenario())
+
+
+def test_offline_profile_review_never_opens_keys(tmp_path):
+    paths = [tmp_path / "one", tmp_path / "two"]
+    for i, path in enumerate(paths):
+        path.write_text(
+            BASE.replace("photos.", f"photos{i}.").replace("/private/key", f"/private/key{i}")
+        )
+        path.chmod(0o600)
+    reports = bootstrap.offline_profiles(paths)
+    assert len(reports) == 2 and not any(r["online_verified"] for r in reports)
+    assert "photos0" not in str(reports) and "private" not in str(reports)
+    with pytest.raises(Unavailable):
+        bootstrap.offline_profiles([paths[0], paths[0]])
+    paths[1].write_text(BASE + 'allowed_tools=["unknown"]')
+    with pytest.raises(Unavailable):
+        bootstrap.offline_profiles(paths)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--profile", "pilot", "--workbench"],
+        ["--workbench", "--http"],
+        ["--archive-dir", "/tmp"],
+        ["--check-profiles", "/tmp", "--workbench"],
+    ],
+)
+def test_workbench_isolation(monkeypatch, args):
+    monkeypatch.setattr(sys, "argv", ["mcp", *args])
+    with pytest.raises(SystemExit) as stop:
+        bootstrap.main()
+    assert stop.value.code == 2

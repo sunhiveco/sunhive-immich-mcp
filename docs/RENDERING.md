@@ -18,6 +18,25 @@ A disposable Python interpreter receives framed bytes on stdin with an empty env
 
 A processor accepts an authorized JPEG preview up to 1,500,000 bytes and an immutable edit recipe. Two jobs can run concurrently per processor. Busy requests fail immediately. Each job runs in a new child with no inherited environment, credential, URL, path or writable workspace supplied by the caller. The service creates no image files or persistent queue. Temporary buffers are released with the job and the child exits after one operation. The local child is for synthetic use. Use the networkless container worker for approved restricted data.
 
-The binary edit header carries a big-endian 16-bit maximum edge followed by one byte each for brightness, contrast, saturation and clockwise quarter turns. The same length-prefixed frame format as rendering follows. Validate before dispatch and again before decoding. Apply orientation and color handling, clockwise rotation in 90-degree increments, then brightness, contrast and saturation in that order. These are integer percentages from 0 to 200 with neutral value 100. Fit inside 32–1024 pixels on the longest edge with Lanczos and no enlargement. Encode a fresh metadata-free JPEG. This is a temporary SDR preview. No source changes, upload or version record are made.
+Each edit starts with a fixed binary header (big-endian struct `>HBBBBBbbbBbB4B`). It carries the maximum edge, brightness, contrast, saturation, clockwise quarter turns, preset index, warmth, shadows, highlights, sharpness, straightening angle, mirror flag and four crop percentages. The same length-prefixed frame format as rendering follows. The parent and child validate the fields before decoding. Deploy matching parent and worker builds together. These temporary SDR previews create no version record, upload or source change.
 
 Timeout or cancellation kills and reaps the direct process. Linux workers also set their own eight-second wall alarm so a detached container cannot keep decoding indefinitely if its launcher dies. A health probe exercises a generated in-worker JPEG, edit and decode without calling Immich. It returns false on saturation, launch failure, timeout or malformed probe output. A successful probe does not attest to the host's container policy.
+
+## Advanced preview edits
+
+1. Normalize orientation and color as above. Rotate clockwise in quarter turns, optionally mirror left to right, then straighten by −15 to +15 clockwise degrees with a centered crop to avoid empty corners.
+2. Crop the transformed image by left, top, right and bottom percentages from the top-left corner. Coordinates refer to the retained rectangle. The default is `(0, 0, 100, 100)`.
+3. Apply a preset. In wire order, `natural` leaves colors alone, `vivid` increases saturation and contrast, `monochrome` converts to gray, `restore` applies median filtering and automatic contrast, and `warm` and `cool` adjust color temperature. Restoration can smooth fine details. All presets use local image processing.
+4. Adjust warmth, shadows and highlights (−100 to 100, neutral 0), then brightness, contrast and saturation (0 to 200, neutral 100). Fit the longest edge within 32–1024 pixels with Lanczos and no enlargement. Apply sharpness (0 to 200, neutral 100) and encode a fresh JPEG.
+
+Batch processing applies one recipe in input order to one to four previews. It returns results together or fails as a unit. Each edit uses its own child and the whole batch has a 16-second deadline.
+
+## Multi-image previews
+
+Composition takes two to four authorized JPEG previews of up to 1,500,000 bytes each in one child. The output fits within 1024 × 1024 pixels. Only collage accepts different sizes. Alignment modes require at least 48 pixels on each axis after normalization.
+
+- **Collage** fits each picture inside its own square in a two-column grid, preserving order and aspect ratio.
+- **Fusion** checks luminance correlation on reduced frames, then blends darker exposures into highlights using smoothed masks. Use aligned, stationary brackets. This produces SDR output and cannot correct subject motion.
+- **Panorama** looks for horizontal overlaps of about 20–80% with small vertical offsets. It compares normalized luminance correlations in both directions, scores candidate sequences and refines translations at image resolution. It crops to the common vertical span, limits exposure compensation and feathers overlapping edges. Weak, low-texture or ambiguous matches may fail. Repeated patterns can still produce false matches. Review seams and framing before saving.
+
+These modes do not correct lens distortion, perspective, rolling shutter or parallax. They cannot infer the horizon. Generative editing, remote providers, print exports and HDR output are outside this worker.
