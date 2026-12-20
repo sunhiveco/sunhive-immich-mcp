@@ -10,7 +10,6 @@ from mcp.server.fastmcp import FastMCP, Image
 from mcp.types import ImageContent, TextContent, ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field
 
-from sunhive_immich.adapters.render import dimensions
 from sunhive_immich.application.browse import Browse
 from sunhive_immich.application.discovery import catalog, summarize
 from sunhive_immich.domain.dates import interval
@@ -140,14 +139,14 @@ def server(browse: Browse) -> FastMCP:
             return {
                 "source": "synthetic",
                 "contract": "4.0.0",
-                "features": sorted(await current().library.features()),
+                "features": sorted(await current().features()),
                 "processing": "not authorized",
                 "index_coverage": "unknown",
                 "writes": False,
             }
 
     def picture(data: bytes) -> list[ImageContent | TextContent]:
-        width, height = dimensions(data)
+        width, height = current().dimensions(data)
         return [
             Image(data=data, format="jpeg").to_image_content(),
             TextContent(type="text", text=f"{width} × {height} pixels"),

@@ -25,6 +25,8 @@ def dimensions(data: bytes) -> tuple[int, int]:
 
 
 class Renderer:
+    dimensions = staticmethod(dimensions)
+
     def render(self, frames: list[bytes], *, sheet: bool = False, thumbnail: bool = False) -> bytes:
         from sunhive_immich.domain.photos import Unavailable
 

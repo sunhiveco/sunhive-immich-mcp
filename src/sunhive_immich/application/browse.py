@@ -26,6 +26,35 @@ class Browse:
         self.scope = scope
         self.pages: OrderedDict[str, Selection] = OrderedDict()
 
+    @classmethod
+    async def pilot(
+        cls,
+        library: Library,
+        renderer: Renderer,
+        expected_owner: UUID,
+        album: UUID,
+        excluded: frozenset[UUID] = frozenset(),
+    ) -> "Browse":
+        """Scope a separately supplied client to exactly one designated test album."""
+        if (
+            not isinstance(album, UUID)
+            or album.int == 0
+            or album in excluded
+            or await library.principal() != expected_owner
+        ):
+            raise Unavailable
+        return cls(
+            library,
+            renderer,
+            Scope(expected_owner, allowed_albums=frozenset({album}), excluded_albums=excluded),
+        )
+
+    def dimensions(self, data: bytes) -> tuple[int, int]:
+        return self.renderer.dimensions(data)
+
+    async def features(self) -> frozenset[str]:
+        return await self.library.features()
+
     def _resolve(self, handle: str) -> Selection:
         page = self.pages.get(handle)
         if page is None or monotonic() >= page.expires:
@@ -56,6 +85,12 @@ class Browse:
         return result
 
     async def _page(self, query: Query, cursor: str | None) -> tuple[list[Asset], str | None]:
+        if self.scope.allowed_albums:
+            if len(self.scope.allowed_albums) != 1:
+                raise Unavailable
+            if query.unfiled or set(query.albums) - self.scope.allowed_albums:
+                return [], None
+            query = replace(query, albums=tuple(self.scope.allowed_albums))
         if query.text or query.reference or query.ocr or query.people:
             features = await self.library.features()
             if (

@@ -149,3 +149,66 @@ def test_revoke_during_rendition_and_link_only_membership():
             assert (await app.search(Query(limit=10)))["count"] == 3
 
     asyncio.run(scenario())
+
+
+def test_pilot_requires_identity_and_restricts_upstream_queries():
+    async def scenario():
+        demo = Demo()
+        album = UUID(int=200, version=4)
+        other = UUID(int=201, version=4)
+
+        def invoke(req):
+            if req.method == "POST":
+                assert json.loads(req.content)["filter"]["albumIds"] == {"all": [str(album)]}
+            return demo(req)
+
+        async with httpx.AsyncClient(
+            base_url="https://demo.invalid/api/", transport=httpx.MockTransport(invoke)
+        ) as client:
+            api = Immich(client)
+            for expected, target in [(other, album), (OWNER, UUID(int=0))]:
+                with pytest.raises(Unavailable):
+                    await Browse.pilot(api, Renderer(), expected, target)
+            app = await Browse.pilot(api, Renderer(), OWNER, album, frozenset([other]))
+            assert (await app.count(Query()))["count"] == 3
+            assert not (await app.search(Query(albums=(other,))))["items"]
+            assert not (await app.search(Query(unfiled=True)))["items"]
+
+    asyncio.run(scenario())
+
+
+def test_video_poster_and_nullable_people():
+    async def scenario():
+        demo = Demo()
+        demo.rows[0]["people"][0]["name"] = None
+        demo.rows[0]["type"] = "VIDEO"
+        async with httpx.AsyncClient(
+            base_url="https://demo.invalid/api/", transport=httpx.MockTransport(demo)
+        ) as client:
+            app = Browse(Immich(client), Renderer(), Scope(OWNER))
+            page = await app.search(Query(kind="VIDEO"))
+            assert page["count"] == 1
+            assert len((await app.selection(page["sheet"]))[0].people) == 1
+            data = await app.image(page["sheet"], 1, thumbnail=True)
+            assert app.dimensions(data) == (288, 192)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("admin", [True, None, 0])
+def test_admin_or_unknown_role_refused(admin):
+    async def scenario():
+        demo = Demo()
+
+        def handle(req):
+            if req.url.path.endswith("/users/me"):
+                return httpx.Response(200, json={"id": str(OWNER), "isAdmin": admin})
+            return demo(req)
+
+        async with httpx.AsyncClient(
+            base_url="https://demo.invalid/api/", transport=httpx.MockTransport(handle)
+        ) as client:
+            with pytest.raises(Unavailable):
+                await Immich(client).principal()
+
+    asyncio.run(scenario())

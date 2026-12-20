@@ -20,6 +20,10 @@ class _Identity(BaseModel):
     id: UUID
 
 
+class _User(_Identity):
+    isAdmin: StrictBool
+
+
 class _Tag(_Identity):
     name: str = Field(max_length=256)
 
@@ -172,7 +176,10 @@ class Immich:
         key = await self._get("api-keys/me", _Permissions)
         if frozenset(key.permissions) != PILOT:
             raise Unavailable
-        return (await self._get("users/me", _Identity)).id
+        user = await self._get("users/me", _User)
+        if user.isAdmin:
+            raise Unavailable
+        return user.id
 
     async def features(self) -> frozenset[str]:
         data = await self._get("server/features", dict[str, StrictBool])

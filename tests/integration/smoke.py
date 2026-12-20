@@ -14,7 +14,7 @@ from PIL import Image
 from sunhive_immich.adapters.immich import Immich
 from sunhive_immich.adapters.render import Renderer
 from sunhive_immich.application.browse import Browse
-from sunhive_immich.domain.photos import Query, Scope, Unavailable
+from sunhive_immich.domain.photos import Query, Unavailable
 
 
 def fixture_url():
@@ -152,12 +152,9 @@ async def main():
         data = await api.rendition(UUID(mine), preview=False)
         with Image.open(io.BytesIO(data)) as photo:
             photo.verify()
-        scope = Scope(
-            await api.principal(),
-            allowed_albums=frozenset([UUID(pilot)]),
-            excluded_albums=frozenset([UUID(excluded)]),
+        app = await Browse.pilot(
+            api, Renderer(), UUID(user["id"]), UUID(pilot), frozenset([UUID(excluded)])
         )
-        app = Browse(api, Renderer(), scope)
         filtered = await app.search(Query(albums=(UUID(pilot),), limit=10))
         assert [row["id"] for row in filtered["items"]] == [mine]
         found = await app.search(Query(limit=10))
