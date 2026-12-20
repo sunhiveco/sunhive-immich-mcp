@@ -33,6 +33,7 @@ class Filters(BaseModel):
     make: Text | None = None
     model: Text | None = None
     lens: Text | None = None
+    folder: Text | None = None
     filename: Text | None = None
     description: Text | None = None
     ocr: Text | None = None

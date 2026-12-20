@@ -36,6 +36,24 @@ def test_catalog_distinguishes_names_and_deduplicates_members(category):
     assert catalog([first, second], category, "missing") == []
 
 
+def test_stack_hints_require_visible_peers():
+    group = UUID(int=77)
+    raw = replace(photo(1), stack=group, extension=".dng")
+    jpeg = replace(photo(2), stack=group, extension=".jpg")
+    third = replace(photo(3), stack=group, extension=".jpg")
+    assert summarize([raw])["raw_jpeg_candidates"] == []
+    assert summarize([jpeg, raw])["raw_jpeg_candidates"] == [[str(raw.id), str(jpeg.id)]]
+    assert summarize([raw, jpeg, third])["burst_candidates"] == [
+        [str(a.id) for a in (raw, jpeg, third)]
+    ]
+    assert (
+        summarize([raw, jpeg, replace(third, taken=third.taken.replace(minute=30))])[
+            "burst_candidates"
+        ]
+        == []
+    )
+
+
 def test_unknown_categories_are_denied_even_for_empty_selections():
     with pytest.raises(Unavailable):
         catalog([], "owner")

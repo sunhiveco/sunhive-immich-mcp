@@ -149,6 +149,11 @@ async def main():
             await asyncio.sleep(2)
         else:
             raise RuntimeError("Search and thumbnail did not become ready")
+        first = await api.search(Query(limit=2), None)
+        assert len(first.items) == 2 and first.cursor
+        second = await api.search(Query(limit=2), first.cursor)
+        assert len(second.items) == 2
+        assert {a.id for a in first.items}.isdisjoint(a.id for a in second.items)
         data = await api.rendition(UUID(mine), preview=False)
         with Image.open(io.BytesIO(data)) as photo:
             photo.verify()

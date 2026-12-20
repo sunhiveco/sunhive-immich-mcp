@@ -2,9 +2,21 @@
 
 | Tool | Input | Output |
 |---|---|---|
-| search_photos | Optional text up to 200 characters, favorites and unfiled booleans, limit 1–25 (default 6), optional after handle | sheet, more, count of visible items on this page, items with number, ID, kind and date |
+| search_photos | Optional text up to 200 characters, favorites and unfiled booleans, limit 1–25 (default 6), optional after handle and filters | sheet, more, count of visible items on this page, items with number, ID, kind and date |
+| count_photos | Search inputs except limit and after, no random ordering | Unique permitted count with complete flag. Four pages at most. An incomplete result is a lower bound |
+| list_relations | sheet, category (people, albums or tags), optional name or ID | Up to 50 matching relationships with dates, counts and member IDs on that sheet. Resolve ambiguous names with the user |
+| inspect_library | sheet, optional on_day date | Sheet statistics, locations, folder names, sizes, stacks, live pairs, duplicate candidates and anniversaries |
+| get_capabilities | None | Synthetic feature flags, unavailable processing status and unknown index coverage |
+| get_thumbnail | sheet, number | JPEG up to 320 pixels on its longest side, including video posters |
+| get_previews | sheet, numbers | One to four distinct previews with dimensions in request order |
 | get_contact_sheet | sheet | Numbered JPEG with up to five columns |
 | get_preview | sheet, number (one-based) | JPEG with longest side at most 1024 pixels |
+
+The optional `filters` object accepts people, albums and tags as arrays of UUIDs (all must match), city, state, country, make, model, lens, folder, filename, description, ocr, kind (IMAGE or VIDEO), rating, library UUID and reference asset UUID. Use sort (asc or desc) for chronological metadata searches or random for a single sample. Semantic search uses text or a reference. The demo approximates these with generated data.
+
+Use inclusive start and end dates or a relative period (today, yesterday, last_night, last_7_days or last_30_days) with an IANA timezone. For example use `{"filters":{"relative":"yesterday","timezone":"Europe/Madrid"}}`. Image responses include pixel dimensions. See [rendering limits](RENDERING.md).
+
+Folder filtering compares exact parent directory names after authorization and can combine identically named folders. Stack hints flag two co-stacked RAW and JPEG images or at least three photos in one stack taken at most a second apart. These are candidates only.
 
 For the next page repeat the same query and filters with `after` set to the previous sheet handle. The server keeps the upstream cursor private. A filtered page can be empty while more results remain. Old selections expire after five minutes or eviction. Repeat the search if the session ends or a selection becomes inaccessible. Results include no GPS, filenames, original paths or raw OCR.
 

@@ -65,6 +65,7 @@ class _Row(_Identity):
     duplicateId: UUID | None = None
     livePhotoVideoId: UUID | None = None
     libraryId: UUID | None = None
+    originalFileName: str | None = None
     originalPath: str | None = None
     exifInfo: _Exif | None = None
 
@@ -92,6 +93,7 @@ class _Row(_Identity):
             live_photo=self.livePhotoVideoId,
             library=self.libraryId,
             folder=folder,
+            extension=PurePosixPath(self.originalFileName or "").suffix.casefold(),
             size=ex.fileSizeInByte,
             city=ex.city,
             country=ex.country,

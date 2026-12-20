@@ -1,6 +1,10 @@
 # Engineering roadmap
 
-Targets describe planned releases. No release has shipped. The first branch covers foundation work and a narrow synthetic path through search and viewing. No milestone is complete solely because a mock responds successfully.
+Targets describe planned releases. No release has shipped. M0 and M1 form the merged baseline. M2–M8 have a combined read-only implementation under review. The CLI serves generated scenes only.
+
+M2–M4 include the v4 adapter, two MCP transports and a disposable integration test. M5 checks identity, visibility and album overlap. M6–M7 cover typed searches, bounded counts and sheet-level discovery. M8 provides previews, thumbnails and contact sheets.
+
+Before live validation, check direct asset sharing, redaction and worker isolation. Real ML and compatible client display still need validation. Global diagnostics and face thumbnails remain disabled. Native HDR and JPEG XL processing remain outside the supported rendering path. See [pilot gates](PRODUCTION_TESTING.md).
 
 ## Dependencies
 
@@ -12,7 +16,7 @@ M0 and M1 establish shared contracts. M2, M3 and M4 can then advance concurrentl
 
 **v4 target** — Update primary compatibility baseline to v4.
 
-**Status:** Draft in review.
+**Status** — Baseline merged.
 
 Deliverables:
 

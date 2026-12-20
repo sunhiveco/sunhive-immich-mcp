@@ -6,6 +6,7 @@ to an asset that is absent from the selection.
 
 from collections import Counter, defaultdict
 from datetime import date
+from itertools import pairwise
 from uuid import UUID
 
 from sunhive_immich.domain.photos import Asset, Label, Unavailable
@@ -65,6 +66,27 @@ def _groups(items: list[Asset], *, duplicates: bool) -> list[list[Asset]]:
     return [group for group in members.values() if len(group) > 1]
 
 
+def _stack_hints(items: list[Asset]) -> dict[str, list[list[str]]]:
+    """Report only co-stacked candidates. No filenames or out-of-selection IDs."""
+    pairs: list[list[str]] = []
+    bursts: list[list[str]] = []
+    for group in _groups(items, duplicates=False):
+        photos = [a for a in group if a.kind == "IMAGE"]
+        raw = [
+            a
+            for a in photos
+            if a.extension in {".dng", ".nef", ".cr2", ".cr3", ".arw", ".orf", ".raf", ".rw2"}
+        ]
+        jpeg = [a for a in photos if a.extension in {".jpg", ".jpeg"}]
+        if len(photos) == 2 and len(raw) == len(jpeg) == 1:
+            pairs.append([str(raw[0].id), str(jpeg[0].id)])
+        if len(photos) >= 3 and all(a.taken.utcoffset() is not None for a in photos):
+            ordered = sorted(photos, key=lambda a: a.taken)
+            if all((b.taken - a.taken).total_seconds() <= 1 for a, b in pairwise(ordered)):
+                bursts.append([str(a.id) for a in ordered])
+    return {"raw_jpeg_candidates": pairs, "burst_candidates": bursts}
+
+
 def _bytes(asset: Asset) -> int:
     return max(0, asset.size or 0)
 
@@ -111,6 +133,7 @@ def summarize(items: list[Asset], on_day: date | None = None) -> dict[str, objec
         "potential_savings_bytes": sum(
             sum(map(_bytes, group)) - max(map(_bytes, group)) for group in duplicates
         ),
+        **_stack_hints(assets),
         "stacks": [[str(a.id) for a in group] for group in _groups(assets, duplicates=False)],
         "live_photos": [
             {"image_id": str(a.id), "video_id": str(a.live_photo)}

@@ -115,7 +115,8 @@ class Browse:
             if item is None:
                 continue
             if (
-                set(query.people) - {p.id for p in item.people}
+                (query.folder is not None and item.folder != query.folder)
+                or set(query.people) - {p.id for p in item.people}
                 or set(query.tags) - {t.id for t in item.tags}
                 or set(query.albums) - {a.id for a in item.albums}
                 or query.unfiled

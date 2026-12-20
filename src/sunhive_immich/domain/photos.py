@@ -37,6 +37,7 @@ class Asset:
     rating: int | None = None
     stack: UUID | None = None
     duplicate: UUID | None = None
+    extension: str = ""
     live_photo: UUID | None = None
     library: UUID | None = None
 
@@ -83,6 +84,7 @@ class Query:
     make: str | None = None
     model: str | None = None
     lens: str | None = None
+    folder: str | None = None
     filename: str | None = None
     description: str | None = None
     ocr: str | None = None

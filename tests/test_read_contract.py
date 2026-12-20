@@ -171,6 +171,8 @@ def test_pilot_requires_identity_and_restricts_upstream_queries():
                     await Browse.pilot(api, Renderer(), expected, target)
             app = await Browse.pilot(api, Renderer(), OWNER, album, frozenset([other]))
             assert (await app.count(Query()))["count"] == 3
+            assert (await app.count(Query(folder="scenes")))["count"] == 3
+            assert (await app.count(Query(folder="/synthetic/scenes")))["count"] == 0
             assert not (await app.search(Query(albums=(other,))))["items"]
             assert not (await app.search(Query(unfiled=True)))["items"]
 
