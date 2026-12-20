@@ -59,7 +59,7 @@ async def relay(reader, writer):
 
 
 @asynccontextmanager
-async def fixture_tunnel(url, secret, expected_owner):
+async def fixture_tunnel(url, secret, expected_owner, *, admin=False):
     host = urlsplit(url)
     assert host.hostname == "127.0.0.1" and host.port
     assert os.getenv("RUNNER_ENVIRONMENT") == "github-hosted"
@@ -87,7 +87,8 @@ async def fixture_tunnel(url, secret, expected_owner):
                 else:
                     raise AssertionError("unexpected trust root accepted")
             args = dict(port=port, ca_file=cert, key_file=secret_path)
-            await verify_pilot_identity(**args, expected_owner=expected_owner)
+            if not admin:
+                await verify_pilot_identity(**args, expected_owner=expected_owner)
             try:
                 await verify_pilot_identity(**args, expected_owner=UUID(int=1))
             except Unavailable:
@@ -117,12 +118,18 @@ async def fixture_tunnel(url, secret, expected_owner):
                 profile.write_text(
                     f'port={port}\nca_file="{cert}"\nowner="{expected_owner}"\nkey_file="{secret_path}"\n'
                 )
+                if admin:
+                    async with pilot_session(profile) as session:
+                        assert (await session.call_tool("verify_identity", {})).isError
+                    with profile.open("a") as config:
+                        config.write("allow_admin=true\n")
                 async with pilot_session(profile) as session:
                     assert [t.name for t in (await session.list_tools()).tools] == [
                         "verify_identity"
                     ]
                     reply = await session.call_tool("verify_identity", {})
                     assert not reply.isError and reply.structuredContent["media_access"] is False
+                    assert reply.structuredContent["administrator"] is admin
                     assert secret not in str(reply) and str(expected_owner) not in str(reply)
                     assert (await session.call_tool("search_photos", {})).isError
                 yield client, profile

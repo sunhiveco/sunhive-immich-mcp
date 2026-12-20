@@ -4,7 +4,7 @@ import tomllib
 from pathlib import Path
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, ValidationError
 
 from sunhive_immich.domain.photos import Unavailable
 
@@ -22,6 +22,7 @@ class Profile(BaseModel):
     host: str | None = None
     port: StrictInt | None = None
     ca_file: Path | None = None
+    allow_admin: StrictBool = False
     owner: UUID
     key_file: Path
     photos: Photos | None = None

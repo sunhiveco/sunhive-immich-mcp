@@ -1,6 +1,6 @@
 # Local stdio pilot
 
-The default command runs the generated demo. The pilot requires explicit selection and a private configuration. Only use a non-admin test account with generated, unshared content and exactly the [four pilot permissions](PERMISSIONS.md). The API key can access that account beyond the application filter. An administrator's key fails even with those four permissions.
+The default command runs the generated demo. The pilot requires explicit selection and a private configuration. Prefer a dedicated non-admin account with generated, unshared content. Every account needs exactly the [four pilot permissions](PERMISSIONS.md). The API key can access that account beyond the application filter. Administrator accounts are denied by default.
 
 ## Verify identity first
 
@@ -27,7 +27,19 @@ Configure a local desktop client with the installed executable. Use its absolute
 }
 ```
 
-For another private configuration append `--config` and its absolute path as separate arguments. No key belongs in the arguments, environment or conversation. The client lists one tool, `verify_identity`. It checks the v4 server, current key and expected non-admin UUID each time. The response omits names, UUIDs and credentials. The command never starts an HTTP listener. A failed check requires review of the profile and key.
+For another private configuration append `--config` and its absolute path as separate arguments. No key belongs in the arguments, environment or conversation. The client lists one tool, `verify_identity`. It checks the v4 server, current key and expected UUID and role policy each time. The response omits names, UUIDs and credentials. The command never starts an HTTP listener. A failed check requires review of the profile and key.
+
+## Optional administrator account
+
+If the configured account is an administrator, add the following top-level line before any `[photos]` table in the owner-only profile and restart the stdio process.
+
+```toml
+allow_admin = true
+```
+
+Only the literal TOML boolean enables this option. Remove the line or set it to false and restart to restore the default. The server warns on stderr when opt-in is enabled. The identity result reports the account's actual administrator status. Opt-in permits an administrator with the configured UUID. It never changes the account's role or grants permissions.
+
+Keep exactly the four read permissions. Adding upload, original download or any other permission fails verification. The identity-only transport still refuses media routes. Photo mode still requires the separate flag, a private album and individually approved assets. Anyone with the raw key could use its permissions outside these application limits.
 
 ## Optional approved photo trial
 

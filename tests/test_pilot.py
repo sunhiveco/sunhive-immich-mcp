@@ -47,7 +47,8 @@ def test_no_accidental_profile(monkeypatch, args):
     assert stop.value.code == 2
 
 
-def test_identity_only_stdio_denies_admin_and_wrong_account(monkeypatch, tmp_path):
+@pytest.mark.parametrize("setting,allowed", [("", False), ("false", False), ("true", True)])
+def test_identity_only_stdio_role_and_account(monkeypatch, tmp_path, setting, allowed, capsys):
     import httpx
 
     from sunhive_immich.adapters.demo import OWNER, Demo
@@ -58,6 +59,8 @@ def test_identity_only_stdio_denies_admin_and_wrong_account(monkeypatch, tmp_pat
     secret = root / "key"
     secret.write_text("synthetic-token")
     path.write_text(BASE.replace("/private/key", str(secret)).replace(str(UUID(int=1)), str(OWNER)))
+    if setting:
+        path.write_text(path.read_text() + f"allow_admin={setting}\n")
     for p in [path, secret]:
         p.chmod(0o600)
     demo = Demo()
@@ -81,13 +84,18 @@ def test_identity_only_stdio_denies_admin_and_wrong_account(monkeypatch, tmp_pat
         nonlocal user, admin
         async with create_connected_server_and_client_session(self) as session:
             assert [t.name for t in (await session.list_tools()).tools] == ["verify_identity"]
-            assert (await session.call_tool("verify_identity", {})).isError
-            admin = False
+            first = await session.call_tool("verify_identity", {})
+            assert first.isError is (not allowed)
+            if allowed:
+                assert first.structuredContent["administrator"] is True
+                assert first.structuredContent["media_access"] is False
             user = UUID(int=7)
             assert (await session.call_tool("verify_identity", {})).isError
             user = OWNER
+            admin = False
             verified = await session.call_tool("verify_identity", {})
             assert not verified.isError
+            assert verified.structuredContent["administrator"] is False
             assert "synthetic-token" not in str(verified)
             assert calls == ["/api/server/version", "/api/api-keys/me", "/api/users/me"] * 3
 
@@ -96,5 +104,12 @@ def test_identity_only_stdio_denies_admin_and_wrong_account(monkeypatch, tmp_pat
         "sunhive_immich.adapters.mcp_server.RedactedMCP.run_stdio_async", test_server
     )
     asyncio.run(bootstrap.pilot(path))
+    assert ("administrator accounts permitted" in capsys.readouterr().err) is allowed
     with pytest.raises(Unavailable):
         asyncio.run(bootstrap.pilot(path, photos=True))
+
+
+@pytest.mark.parametrize("value", ['"true"', "1", '"yes"'])
+def test_admin_requires_literal_boolean(value):
+    with pytest.raises(Unavailable):
+        Profile.parse((BASE + "allow_admin=" + value).encode())

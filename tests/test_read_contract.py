@@ -38,9 +38,16 @@ def test_read_key(tmp_path):
         read_secret(key)
 
 
-def test_key_permissions_fail_closed():
+@pytest.mark.parametrize("allow_admin", [False, True])
+def test_key_permissions_fail_closed(allow_admin):
     async def scenario():
-        for permissions in (["all"], ["asset.read"], [*PILOT, "asset.update"]):
+        for permissions in (
+            ["all"],
+            ["asset.read"],
+            [*PILOT, "asset.update"],
+            [*PILOT, "asset.upload"],
+            [*PILOT, "asset.download"],
+        ):
 
             def handle(request, values=permissions):
                 assert request.url.path == "/api/api-keys/me"
@@ -50,7 +57,7 @@ def test_key_permissions_fail_closed():
                 base_url="https://fixture.invalid/api/", transport=httpx.MockTransport(handle)
             ) as client:
                 with pytest.raises(Unavailable):
-                    await Immich(client).principal()
+                    await Immich(client, allow_admin=allow_admin).principal()
 
     asyncio.run(scenario())
 

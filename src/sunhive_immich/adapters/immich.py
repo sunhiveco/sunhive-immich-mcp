@@ -122,7 +122,8 @@ class _Permissions(BaseModel):
 
 
 class Immich:
-    def __init__(self, client: httpx.AsyncClient) -> None:
+    def __init__(self, client: httpx.AsyncClient, *, allow_admin: bool = False) -> None:
+        self._allow_admin = allow_admin is True
         self.client = client
 
     async def _read(
@@ -175,13 +176,17 @@ class Immich:
             raise Unavailable
 
     async def principal(self) -> UUID:
+        owner, _ = await self.identity()
+        return owner
+
+    async def identity(self) -> tuple[UUID, bool]:
         key = await self._get("api-keys/me", _Permissions)
         if frozenset(key.permissions) != PILOT:
             raise Unavailable
         user = await self._get("users/me", _User)
-        if user.isAdmin:
+        if user.isAdmin and not self._allow_admin:
             raise Unavailable
-        return user.id
+        return user.id, user.isAdmin
 
     async def features(self) -> frozenset[str]:
         data = await self._get("server/features", dict[str, StrictBool])

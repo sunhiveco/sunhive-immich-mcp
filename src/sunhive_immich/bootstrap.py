@@ -44,17 +44,24 @@ async def pilot(config: Path, *, photos: bool = False) -> None:
             raise Unavailable
         client = restricted_client(profile.port, profile.ca_file, token, identity_only=not photos)
     async with client:
-        library = Immich(client)
+        library = Immich(client, allow_admin=profile.allow_admin)
+        if profile.allow_admin:
+            print(
+                "Warning: administrator accounts permitted for this profile. "
+                "The key may read data outside the approved album.",
+                file=sys.stderr,
+            )
         if policy is None:
 
             async def verify() -> dict[str, object]:
                 await library.check()
-                if await library.principal() != profile.owner:
+                owner, administrator = await library.identity()
+                if owner != profile.owner:
                     raise Unavailable
                 return {
                     "version_major": 4,
                     "expected_account": True,
-                    "administrator": False,
+                    "administrator": administrator,
                     "exact_permissions": True,
                     "media_access": False,
                 }
