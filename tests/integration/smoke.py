@@ -1,0 +1,183 @@
+"""Hosted-only fixture setup. The MCP package has no dependency on this script."""
+
+import asyncio
+import io
+import os
+import re
+import secrets
+import subprocess
+from uuid import UUID
+
+import httpx
+from PIL import Image
+
+from sunhive_immich.adapters.immich import Immich
+from sunhive_immich.adapters.render import Renderer
+from sunhive_immich.application.browse import Browse
+from sunhive_immich.domain.photos import Query, Unavailable
+
+
+def fixture_url():
+    if os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
+        raise RuntimeError("The disposable integration test requires a GitHub-hosted runner")
+    address = subprocess.check_output(
+        ["docker", "compose", "port", "server", "2283"], text=True
+    ).strip()
+    if not re.fullmatch(r"127\.0\.0\.1:[0-9]{1,5}", address):
+        raise RuntimeError("Unexpected fixture binding")
+    return f"http://{address}/api/"
+
+
+def create(client, route, **kwargs):
+    result = client.post(route, **kwargs)
+    if result.status_code not in {200, 201}:
+        raise RuntimeError(f"Fixture {route} failed with HTTP {result.status_code}")
+    return result.json()
+
+
+def upload(client, color, visibility="timeline"):
+    buffer = io.BytesIO()
+    Image.new("RGB", (480, 320), color).save(buffer, format="JPEG")
+    timestamp = "2024-04-01T09:00:00.000Z"
+    fields = {"fileCreatedAt": timestamp, "fileModifiedAt": timestamp, "visibility": visibility}
+    image = {"assetData": (f"{color}.jpg", buffer.getvalue(), "image/jpeg")}
+    return create(client, "assets", data=fields, files=image)["id"]
+
+
+async def main():
+    url = fixture_url()
+    with (
+        httpx.Client(base_url=url, trust_env=False, timeout=30) as owner,
+        httpx.Client(base_url=url, trust_env=False, timeout=30) as reader,
+    ):
+        version = owner.get("server/version").json()
+        assert (version["major"], version["minor"], version["patch"]) == (4, 0, 0)
+        account = {"email": "owner@example.com", "password": secrets.token_hex(18)}
+        create(owner, "auth/admin-sign-up", json=dict(account, name="Fixture owner"))
+        session = create(owner, "auth/login", json=account)
+        owner.headers["Authorization"] = "Bearer " + session["accessToken"]
+        owner_id = session["userId"]
+        other = {"email": "reader@example.com", "password": secrets.token_hex(18)}
+        user = create(
+            owner,
+            "admin/users",
+            json=dict(other, name="Fixture reader", notify=False, shouldChangePassword=False),
+        )
+        session = create(reader, "auth/login", json=other)
+        reader.headers["Authorization"] = "Bearer " + session["accessToken"]
+        private = upload(owner, "blue")
+        shared = upload(owner, "yellow")
+        mine = upload(reader, "green")
+        archived = upload(reader, "red", "archive")
+        create(
+            owner,
+            "albums",
+            json={
+                "albumName": "Synthetic",
+                "albumUsers": [{"userId": user["id"], "role": "viewer"}],
+                "assetIds": [shared],
+            },
+        )
+        assert reader.get(f"assets/{shared}").status_code == 200
+        # All four are owned by the reader, so owner filtering alone cannot pass.
+        linked = upload(reader, "cyan")
+        invited = upload(reader, "magenta")
+        overlap = upload(reader, "orange")
+        unfiled = upload(reader, "purple")
+        pilot = create(
+            reader,
+            "albums",
+            json={"albumName": "Pilot", "assetIds": [mine, linked, invited, overlap]},
+        )["id"]
+        excluded = create(reader, "albums", json={"albumName": "Excluded", "assetIds": [overlap]})[
+            "id"
+        ]
+        link_album = create(
+            reader, "albums", json={"albumName": "Link only", "assetIds": [linked]}
+        )["id"]
+        create(
+            reader,
+            "shared-links",
+            json={"type": "ALBUM", "albumId": link_album, "allowDownload": False},
+        )
+        create(
+            reader,
+            "albums",
+            json={
+                "albumName": "Invite",
+                "albumUsers": [{"userId": owner_id, "role": "viewer"}],
+                "assetIds": [invited],
+            },
+        )
+        secret = create(
+            reader,
+            "api-keys",
+            json={
+                "name": "demo",
+                "permissions": ["asset.read", "asset.view", "user.read", "album.read"],
+            },
+        )["secret"]
+
+    async with httpx.AsyncClient(
+        base_url=url, trust_env=False, headers={"x-api-key": secret}, timeout=15
+    ) as client:
+        api = Immich(client)
+        await api.check()
+        assert await api.principal() == UUID(user["id"])
+        assert await api.albums(UUID(unfiled)) == ()
+        assert await api.albums(UUID(linked)) is None
+        assert await api.albums(UUID(invited)) is None
+        memberships = await api.albums(UUID(mine))
+        assert [str(album.id) for album in memberships] == [pilot]
+        await api.features()
+        assert (await client.get(f"assets/{private}")).status_code in {400, 403, 404}
+        assert (await client.patch(f"assets/{mine}", json={"isFavorite": True})).status_code in {
+            401,
+            403,
+        }
+        item = await api.lookup(UUID(mine))
+        assert str(item.owner) == user["id"] and not item.favorite
+        assert (await api.lookup(UUID(archived))).visibility == "archive"
+        for _ in range(60):
+            page = await api.search(Query(limit=10), None)
+            ids = {str(asset.id) for asset in page.items}
+            assert not {private, archived} & ids
+            if {mine, linked, invited, overlap, unfiled} <= ids:
+                ready = await client.get(f"assets/{mine}/thumbnail?size=thumbnail")
+                if ready.status_code == 200:
+                    break
+            await asyncio.sleep(2)
+        else:
+            raise RuntimeError("Search and thumbnail did not become ready")
+        first = await api.search(Query(limit=2), None)
+        assert len(first.items) == 2 and first.cursor
+        second = await api.search(Query(limit=2), first.cursor)
+        assert len(second.items) == 2
+        assert {a.id for a in first.items}.isdisjoint(a.id for a in second.items)
+        data = await api.rendition(UUID(mine), preview=False)
+        with Image.open(io.BytesIO(data)) as photo:
+            photo.verify()
+        app = await Browse.pilot(
+            api, Renderer(), UUID(user["id"]), UUID(pilot), frozenset([UUID(excluded)])
+        )
+        filtered = await app.search(Query(albums=(UUID(pilot),), limit=10))
+        assert [row["id"] for row in filtered["items"]] == [mine]
+        found = await app.search(Query(limit=10))
+        assert [row["id"] for row in found["items"]] == [mine]
+        assert await app.count(Query()) == {"count": 1, "complete": True}
+        for number in (None, 1):
+            picture = await app.image(found["sheet"], number)
+            with Image.open(io.BytesIO(picture)) as decoded:
+                assert not decoded.getexif()
+                decoded.verify()
+        for forbidden in [archived, shared, linked, invited, overlap, unfiled]:
+            try:
+                await app.search(Query(reference=UUID(forbidden)))
+            except Unavailable:
+                continue
+            raise AssertionError("restricted reference accepted")
+        print("Immich v4 scoped metadata, image and denial checks passed")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

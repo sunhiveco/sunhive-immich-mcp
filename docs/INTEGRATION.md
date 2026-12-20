@@ -1,0 +1,9 @@
+# Disposable v4 integration
+
+The Disposable Immich pull request workflow runs on a fresh GitHub-hosted Linux VM. A maintainer can also dispatch it manually after merge. No repository secrets or external Immich host are needed. Never run this fixture against a persistent installation.
+
+The fixture follows the [v4.0.0 release Compose file](https://github.com/immich-app/immich/blob/v4.0.0/docker/docker-compose.yml) with the upstream PostgreSQL 19 VectorChord and Valkey 9 image digests. Media, cache and database use disposable Docker volumes. Only the API binds to an ephemeral IPv4 loopback port. Machine learning is disabled. This smoke test covers metadata and thumbnail access. It cannot establish semantic ranking or OCR quality.
+
+The CI setup script creates two users, generated JPEGs, a shared album, a private asset and an archived asset. It then discards the sessions and uses a synthetic reader key with asset.read, asset.view, user.read and album.read. It verifies the adapter can retrieve metadata and decode a thumbnail, that a private asset is inaccessible and that a metadata write is refused. The setup script is outside the installable package. Teardown discards the Compose project and volumes even after failures. The hosted runner is ephemeral.
+
+On failure inspect the workflow step, service states and failing route. Avoid logging HTTP bodies, environment dumps, full Compose configuration or authentication headers. A failed image pull or startup blocks integration acceptance even when offline tests pass.

@@ -25,5 +25,10 @@ def test_dependencies_point_inward():
                     root, *parts = name.split(".")
                     if root == "sunhive_immich":
                         assert parts and parts[0] in deps | {layer}, (path, name)
+                        if layer == parts[0] == "adapters":
+                            assert path.stem == "immich" and parts[1:] == ["v4_search"], (
+                                path,
+                                name,
+                            )
                     elif layer != "adapters":
                         assert root in sys.stdlib_module_names, (path, name)

@@ -1,17 +1,56 @@
-"""The v4 read surface. Only the synthetic transport is wired by the executable."""
+"""Explicit v4 read routes. Production transport is intentionally absent from bootstrap."""
 
-import json
+import asyncio
 from datetime import datetime
+from pathlib import PurePosixPath
+from typing import TypeVar
 from uuid import UUID
 
 import httpx
-from pydantic import BaseModel, Field, StrictBool, ValidationError
+from pydantic import BaseModel, Field, StrictBool, TypeAdapter, ValidationError
 
-from sunhive_immich.domain.photos import Asset, Page, Query, Unavailable
+from sunhive_immich.adapters.v4_search import request
+from sunhive_immich.domain.photos import Asset, Label, Page, Query, Unavailable
+
+T = TypeVar("T")
+PILOT = frozenset({"asset.read", "asset.view", "user.read", "album.read"})
 
 
-class _Row(BaseModel):
+class _Identity(BaseModel):
     id: UUID
+
+
+class _User(_Identity):
+    isAdmin: StrictBool
+
+
+class _Tag(_Identity):
+    name: str = Field(max_length=256)
+
+
+class _Person(_Identity):
+    name: str | None = Field(max_length=256)
+    isHidden: StrictBool
+    sharedBy: list[object]
+
+
+class _Album(_Identity):
+    albumName: str = Field(max_length=256)
+    shared: StrictBool
+    hasSharedLink: StrictBool
+
+
+class _Exif(BaseModel):
+    city: str | None = None
+    country: str | None = None
+    make: str | None = None
+    model: str | None = None
+    lensModel: str | None = None
+    rating: int | None = None
+    fileSizeInByte: int | None = None
+
+
+class _Row(_Identity):
     ownerId: UUID
     fileCreatedAt: datetime
     type: str
@@ -20,8 +59,19 @@ class _Row(BaseModel):
     isTrashed: StrictBool
     isOffline: StrictBool
     isFavorite: StrictBool
+    people: list[_Person] | None = None
+    tags: list[_Tag] | None = None
+    stack: _Identity | None = None
+    duplicateId: UUID | None = None
+    livePhotoVideoId: UUID | None = None
+    libraryId: UUID | None = None
+    originalFileName: str | None = None
+    originalPath: str | None = None
+    exifInfo: _Exif | None = None
 
     def asset(self) -> Asset:
+        ex = self.exifInfo or _Exif()
+        folder = PurePosixPath(self.originalPath).parent.name if self.originalPath else None
         return Asset(
             self.id,
             self.ownerId,
@@ -32,6 +82,25 @@ class _Row(BaseModel):
             self.isTrashed,
             self.isOffline,
             self.isFavorite,
+            people=tuple(
+                Label(p.id, p.name)
+                for p in self.people or []
+                if p.name and not p.isHidden and not p.sharedBy
+            ),
+            tags=tuple(Label(t.id, t.name) for t in self.tags or []),
+            stack=self.stack.id if self.stack else None,
+            duplicate=self.duplicateId,
+            live_photo=self.livePhotoVideoId,
+            library=self.libraryId,
+            folder=folder,
+            extension=PurePosixPath(self.originalFileName or "").suffix.casefold(),
+            size=ex.fileSizeInByte,
+            city=ex.city,
+            country=ex.country,
+            make=ex.make,
+            model=ex.model,
+            lens=ex.lensModel,
+            rating=ex.rating,
         )
 
 
@@ -42,6 +111,14 @@ class _Results(BaseModel):
 
 class _Envelope(BaseModel):
     assets: _Results
+
+
+class _Version(BaseModel):
+    major: int = Field(strict=True)
+
+
+class _Permissions(BaseModel):
+    permissions: list[str]
 
 
 class Immich:
@@ -57,63 +134,91 @@ class Immich:
         limit: int = 512_000,
     ) -> bytes:
         try:
-            async with self.client.stream(
-                "POST" if body else "GET", path, json=body, follow_redirects=False
-            ) as response:
+            async with (
+                asyncio.timeout(10),
+                self.client.stream(
+                    "POST" if body else "GET",
+                    path,
+                    json=body,
+                    follow_redirects=False,
+                    headers={"Accept-Encoding": "identity"},
+                    timeout=6.0,
+                ) as response,
+            ):
                 media = response.headers.get("content-type", "").split(";")[0]
                 allowed = (
                     {"image/jpeg", "image/png", "image/webp"} if image else {"application/json"}
                 )
-                if response.status_code != 200 or media not in allowed:
+                if (
+                    response.status_code != 200
+                    or media not in allowed
+                    or response.headers.get("content-encoding", "identity") != "identity"
+                ):
                     raise Unavailable
                 data = bytearray()
-                async for chunk in response.aiter_bytes():
+                async for chunk in response.aiter_bytes(chunk_size=65536):
                     if len(data) + len(chunk) > limit:
                         raise Unavailable
                     data.extend(chunk)
                 return bytes(data)
-        except httpx.HTTPError:
+        except (httpx.HTTPError, TimeoutError):
+            raise Unavailable from None
+
+    async def _get(self, path: str, model: type[T], body: dict[str, object] | None = None) -> T:
+        try:
+            return TypeAdapter(model).validate_json(await self._read(path, body=body))
+        except ValidationError:
             raise Unavailable from None
 
     async def check(self) -> None:
-        try:
-            version = json.loads(await self._read("server/version"))
-            if version.get("major") != 4:
-                raise Unavailable
-        except (ValueError, AttributeError):
-            raise Unavailable from None
+        if (await self._get("server/version", _Version)).major != 4:
+            raise Unavailable
+
+    async def principal(self) -> UUID:
+        key = await self._get("api-keys/me", _Permissions)
+        if frozenset(key.permissions) != PILOT:
+            raise Unavailable
+        user = await self._get("users/me", _User)
+        if user.isAdmin:
+            raise Unavailable
+        return user.id
+
+    async def features(self) -> frozenset[str]:
+        data = await self._get("server/features", dict[str, StrictBool])
+        return frozenset(
+            k for k in ("smartSearch", "search", "ocr", "facialRecognition") if data.get(k)
+        )
+
+    async def albums(self, asset_id: UUID) -> tuple[Label, ...] | None:
+        memberships = await self._get(f"albums?assetId={asset_id}", list[_Album])
+        # v4's assetId path omits shared links. Explicitly verify every membership
+        # against the owned, non-shared query before releasing names or assets.
+        allowed = []
+        for album in memberships:
+            if album.shared or album.hasSharedLink:
+                return None
+            rows = await self._get(
+                f"albums?id={album.id}&isOwned=true&isShared=false", list[_Album]
+            )
+            if len(rows) != 1 or rows[0].id != album.id or rows[0].shared or rows[0].hasSharedLink:
+                return None
+            allowed.append(Label(album.id, rows[0].albumName))
+        return tuple(allowed)
 
     async def search(self, query: Query, cursor: str | None) -> Page:
-        filters: dict[str, object] = {"visibility": {"eq": "timeline"}, "isOffline": {"eq": False}}
-        if query.unfiled:
-            filters["hasAlbums"] = {"eq": False}
-        if query.favorites:
-            filters["isFavorite"] = {"eq": True}
-        body: dict[str, object] = {
-            "filter": filters,
-            "size": query.limit,
-            "withDeleted": False,
-            "withExif": False,
-        }
-        if cursor:
-            body["cursor"] = cursor
-        endpoint = "search/metadata"
-        if query.text:
-            endpoint = "search/smart"
-            body["query"] = query.text
-        try:
-            result = _Envelope.model_validate_json(await self._read(endpoint, body=body)).assets
-        except ValidationError:
-            raise Unavailable from None
-        if len(result.items) > query.limit:
+        endpoint, body = request(query, cursor)
+        if query.random:
+            rows = await self._get(endpoint, list[_Row], body)
+            token = None
+        else:
+            result = (await self._get(endpoint, _Envelope, body)).assets
+            rows, token = result.items, result.nextCursor
+        if len(rows) > query.limit or len({r.id for r in rows}) != len(rows):
             raise Unavailable
-        return Page(tuple(row.asset() for row in result.items), result.nextCursor)
+        return Page(tuple(r.asset() for r in rows), token)
 
     async def lookup(self, asset_id: UUID) -> Asset:
-        try:
-            return _Row.model_validate_json(await self._read(f"assets/{asset_id}")).asset()
-        except ValidationError:
-            raise Unavailable from None
+        return (await self._get(f"assets/{asset_id}", _Row)).asset()
 
     async def rendition(self, asset_id: UUID, *, preview: bool) -> bytes:
         size = "preview" if preview else "thumbnail"
