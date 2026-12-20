@@ -1,0 +1,354 @@
+# Engineering roadmap
+
+Targets describe planned releases. No release has shipped. The first branch covers foundation work and a narrow synthetic path through search and viewing. No milestone is complete solely because a mock responds successfully.
+
+## Dependencies
+
+M0 and M1 establish shared contracts. M2, M3 and M4 can then advance concurrently with an independent boundary review. M5 gates user data. M6 and M7 feed M8. M9 requires all earlier gates. M10 and M11 can proceed in parallel. M12–M14 require approvals for changes. M15–M17 need safe media retrieval and processing. M18–M20 gate a stable release. M21 begins with opt-in suggestions.
+
+
+
+## M0 — Specification and scope
+
+**v4 target** — Update primary compatibility baseline to v4.
+
+**Status:** Draft in review.
+
+Deliverables:
+
+- Product requirements.
+- Competitive feature matrix.
+- Architecture specification.
+- Technology decisions.
+- Security model.
+- Compatibility targets.
+- Milestone roadmap.
+- Acceptance scenarios.
+
+**Exit criterion:** Agreed product direction and documented implementation decisions.
+
+## M1 — Engineering foundation
+
+**v4 target** — OpenAPI 3.1 validation.
+
+**Release:** v0.1.0
+
+- Establish repository.
+- Configure Python packaging.
+- Set up dependency management.
+- Establish development instructions.
+- Configure linting and type checking.
+- Configure architecture tests.
+- Establish CI.
+- Establish documentation structure.
+- Define contribution and security policies.
+
+**Exit criterion:** A clean checkout can build and run its synthetic tests in CI.
+
+## M2 — Immich API adapter
+
+**v4 target** — PATCH operations, nullable fields, capability discovery.
+
+- Authentication.
+- Typed API models.
+- Request transport.
+- Timeout management.
+- Pagination.
+- Error normalization.
+- Version detection.
+- Capability mapping.
+- Separate read and write clients.
+- Version-specific contract tests.
+
+**Exit criterion:** Synthetic Immich responses map correctly into application-domain objects.
+
+## M3 — MCP foundation
+
+**v4 target** — Cursor-aware continuation interfaces.
+
+- Official MCP SDK integration.
+- Local stdio.
+- Streamable HTTP.
+- Tool registry.
+- Input schemas.
+- Structured output.
+- MCP image response support.
+- Authentication contracts.
+- Cancellation and error handling.
+
+**Exit criterion:** An MCP client can connect to a synthetic server and execute supported tools.
+
+## M4 — Independent test environment
+
+**v4 target** — Disposable v4 + PostgreSQL 19 stack.
+
+- Fake Immich API implementation.
+- Synthetic photo library.
+- Synthetic metadata.
+- Multiple users.
+- Shared albums.
+- Restricted photographs.
+- Mocked AI capabilities.
+- Disposable real Immich integration environment.
+- Version-specific test matrix.
+
+**Exit criterion:** The full development suite runs without access to a production server.
+
+## M5 — Privacy and authorization
+
+**v4 target** — Updated shared-link defaults and permissions.
+
+- Visibility policies.
+- Allowed and excluded albums.
+- User isolation.
+- Direct asset access checks.
+- Permission profiles.
+- Safe logging.
+- Configuration validation.
+- Tool registration restrictions.
+
+**Exit criterion:** Restricted assets remain inaccessible through every supported access path.
+
+## M6 — Search engine
+
+**v4 target** — Cursor pagination and dedicated count service.
+
+**Release:** v0.2.0
+
+- All SEA requirements.
+- Person resolution.
+- Combined filters.
+- Similarity search.
+- Timezone handling.
+- Search pagination.
+- Unsupported-feature reporting.
+
+**Exit criterion:** Representative natural-language search scenarios produce the expected permitted results in synthetic data.
+
+## M7 — Library discovery and analysis
+
+**v4 target** — Updated response mappings and feature detection.
+
+**Release:** v0.3.0
+
+- All LIB requirements.
+- Detailed album inspection.
+- Recognized people.
+- Tags.
+- Geographic summaries.
+- Statistics.
+- Stacks.
+- Duplicates.
+- Processing diagnostics.
+
+**Exit criterion:** Scoped library browsing works without exposing restricted data.
+
+## M8 — Visual interface
+
+**v4 target** — HDR, JPEG XL and color-space handling.
+
+**Release:** v0.4.0
+
+- Image retrieval policy.
+- Thumbnails.
+- Video poster frames.
+- Contact sheets.
+- Stable selection mappings.
+- Resized previews.
+- Metadata removal.
+- Temporary caching.
+- HEIC and RAW fallback behavior.
+
+**Exit criterion:** Users can see and select photographs through compatible MCP clients, with zero original downloads during ordinary browsing.
+
+## M9 — Read-only MVP validation
+
+**v4 target** — Verify v4 ML functionality and production compatibility.
+
+**Release:** v0.5.0
+
+- Real client tests.
+- Disposable Immich integration testing.
+- Installation documentation.
+- Docker image.
+- Performance validation.
+- Production read-only pilot, if approved.
+
+This is the earliest point for an operator-approved credential.
+
+## M10 — Approval and operation engine
+
+**v4 target** — Explicit field-clearing semantics.
+
+- Change plans.
+- Human approval.
+- Expiring approvals.
+- State revalidation.
+- Operation history.
+- Retry policies.
+- Partial completion handling.
+- Supported undo operations.
+
+**Exit criterion:** No modification can occur without satisfying the configured approval policy.
+
+## M11 — Processing worker
+
+- Isolated runtime.
+- Job contracts.
+- Resource limits.
+- Cancellation.
+- Temporary file handling.
+- Health reporting.
+- No direct Immich credentials.
+- Safe media decoding.
+
+**Exit criterion:** Processing failures cannot compromise the primary MCP application or expose the library.
+
+## M12 — Organization and metadata
+
+**v4 target** — Bulk tag state and PATCH-based changes.
+
+**Release:** v0.6.0
+
+- Album creation and management.
+- Metadata modifications.
+- Favorites.
+- Tags.
+- Ratings.
+- Location changes.
+- Archive controls.
+- Person management.
+
+**Exit criterion:** All supported operations pass approval, outcome verification and recovery tests using disposable assets.
+
+## M13 — Transfers
+
+**v4 target** — Optional native resumable uploads.
+
+**Release:** v0.7.0
+
+- All IO requirements.
+- Upload recovery.
+- Gallery exports.
+- Original access policies.
+- Duplicate handling.
+- Temporary storage cleanup.
+
+## M14 — Advanced operational capabilities
+
+**v4 target** — Updated job names and failed-job handling.
+
+**Release:** v0.8.0
+
+- Event organization.
+- Expiring share links.
+- Optional trash operations.
+- Recovery.
+- Reprocessing.
+- Face correction.
+- Separately controlled person merging.
+
+## M15 — Intelligent curation
+
+**v4 target** — HDR-aware quality evaluation.
+
+**Release:** v0.9.0
+
+- Sharpness assessment.
+- Exposure assessment.
+- Burst comparison.
+- Near-duplicate analysis.
+- Best-photo recommendations.
+- Balanced album suggestions.
+- Explanation of selections.
+
+## M16 — Editing engine
+
+**v4 target** — Preserve color profiles and source metadata.
+
+**Release:** v0.10.0
+
+- Native editing support.
+- Local enhancement.
+- Orientation and geometric corrections.
+- Before/after comparisons.
+- Derived photo creation.
+- Provenance tracking.
+
+## M17 — Panorama processing
+
+**v4 target** — Color consistency and HDR-aware source handling.
+
+**Release:** v0.11.0
+
+- Overlap detection.
+- Image sequencing.
+- Alignment.
+- Exposure blending.
+- Cropping and leveling.
+- Preview approval.
+- Result upload and verification.
+
+## M18 — Competitive feature parity
+
+**v4 target** — Validate reference-project functionality against v4.
+
+**Release:** v0.12.0
+
+Every documented capability from both reference projects must be associated with:
+
+- A requirement identifier.
+- An implementation.
+- A test.
+- User documentation.
+- A supported permission profile.
+- Any intentional safety restriction.
+
+We should also recheck both projects at this point for functionality introduced since the initial comparison.
+
+## M19 — Production readiness
+
+**v4 target** — Cross-version regression suite.
+
+**Release:** v1.0.0-rc
+
+- Security review.
+- Performance evaluation.
+- Installation and upgrade testing.
+- Database migration testing.
+- Backup and recovery instructions.
+- Multiple client validation.
+- Multiple Immich version validation.
+- Dependency and license review.
+- Independent documentation review.
+
+## M20 — Stable public release
+
+**Release:** v1.0.0
+
+- Public repository.
+- Versioned releases.
+- Docker images.
+- Installation guides.
+- Client-specific documentation.
+- Tested compatibility matrix.
+- Contribution workflow.
+- Security reporting process.
+- Demonstration materials using synthetic photographs.
+
+## M21 — Post-release development
+
+**Release:** v1.x and beyond
+
+- Intelligent automation.
+- Optional scheduling.
+- Additional local vision models.
+- Advanced restoration.
+- Multi-server profiles.
+- Optional configuration wizard.
+- Administrative web interface.
+- Additional processing adapters.
+- Photo books.
+- Community feature requests.
+
+---
