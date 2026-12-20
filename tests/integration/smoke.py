@@ -1,6 +1,7 @@
 """Hosted-only fixture setup. The MCP package has no dependency on this script."""
 
 import asyncio
+import base64
 import io
 import os
 import re
@@ -9,9 +10,11 @@ import subprocess
 from uuid import UUID
 
 import httpx
+from mcp.shared.memory import create_connected_server_and_client_session
 from PIL import Image, ImageDraw, ImageFont
 
 from sunhive_immich.adapters.immich import Immich
+from sunhive_immich.adapters.mcp_server import server
 from sunhive_immich.adapters.render import Renderer
 from sunhive_immich.application.browse import Browse
 from sunhive_immich.domain.photos import Query, Unavailable
@@ -91,10 +94,16 @@ async def main():
         invited = upload(reader, "magenta")
         overlap = upload(reader, "orange")
         unfiled = upload(reader, "purple")
+        direct = upload(reader, "pink")
+        create(
+            reader,
+            "shared-links",
+            json={"type": "INDIVIDUAL", "assetIds": [direct], "allowDownload": False},
+        )
         pilot = create(
             reader,
             "albums",
-            json={"albumName": "Pilot", "assetIds": [mine, linked, invited, overlap]},
+            json={"albumName": "Pilot", "assetIds": [mine, linked, invited, overlap, direct]},
         )["id"]
         excluded = create(reader, "albums", json={"albumName": "Excluded", "assetIds": [overlap]})[
             "id"
@@ -165,7 +174,12 @@ async def main():
         with Image.open(io.BytesIO(data)) as photo:
             photo.verify()
         app = await Browse.pilot(
-            api, Renderer(), UUID(user["id"]), UUID(pilot), frozenset([UUID(excluded)])
+            api,
+            Renderer(),
+            UUID(user["id"]),
+            UUID(pilot),
+            approved=frozenset(map(UUID, [mine, linked, invited, overlap])),
+            excluded=frozenset([UUID(excluded)]),
         )
         filtered = await app.search(Query(albums=(UUID(pilot),), limit=10))
         assert [row["id"] for row in filtered["items"]] == [mine]
@@ -177,7 +191,23 @@ async def main():
             with Image.open(io.BytesIO(picture)) as decoded:
                 assert not decoded.getexif()
                 decoded.verify()
-        for forbidden in [archived, shared, linked, invited, overlap, unfiled]:
+        async with create_connected_server_and_client_session(server(app)) as session:
+            page_result = await session.call_tool("search_photos", {"limit": 10})
+            assert not page_result.isError
+            result = page_result.structuredContent
+            assert [row["id"] for row in result["items"]] == [mine]
+            preview = await session.call_tool(
+                "get_preview", {"sheet": result["sheet"], "number": 1}
+            )
+            assert not preview.isError
+            with Image.open(
+                io.BytesIO(base64.b64decode(preview.content[0].data, validate=True))
+            ) as image:
+                image.load()
+                assert not image.getexif() and image.size == (480, 320)
+            blocked = await session.call_tool("search_photos", {"filters": {"reference": direct}})
+            assert blocked.isError and direct not in str(blocked) and secret not in str(blocked)
+        for forbidden in [direct, archived, shared, linked, invited, overlap, unfiled]:
             try:
                 await app.search(Query(reference=UUID(forbidden)))
             except Unavailable:

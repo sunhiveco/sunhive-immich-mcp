@@ -1,13 +1,13 @@
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import date
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 from weakref import WeakKeyDictionary
 
 from mcp.server.fastmcp import FastMCP, Image
-from mcp.types import ImageContent, TextContent, ToolAnnotations
+from mcp.types import ContentBlock, ImageContent, TextContent, ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field
 
 from sunhive_immich.application.browse import Browse
@@ -69,8 +69,23 @@ class Filters(BaseModel):
         )
 
 
+class RedactedMCP(FastMCP):
+    """Keep SDK validation messages and upstream exceptions out of tool responses."""
+
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any]
+    ) -> Sequence[ContentBlock] | dict[str, Any]:
+        try:
+            return await super().call_tool(name, arguments)
+        except Exception:
+            # Cancellation derives from BaseException and must propagate.
+            raise ValueError(
+                "Request unavailable. Check inputs, capabilities and selection expiry."
+            ) from None
+
+
 def server(browse: Browse) -> FastMCP:
-    app = FastMCP("SunHive Immich MCP (synthetic)", log_level="ERROR")
+    app = RedactedMCP("SunHive Immich MCP (synthetic)", log_level="ERROR")
     limit = asyncio.Semaphore(2)
     sessions: WeakKeyDictionary[object, Browse] = WeakKeyDictionary()
 
@@ -84,7 +99,9 @@ def server(browse: Browse) -> FastMCP:
     async def bounded() -> AsyncIterator[None]:
         try:
             async with asyncio.timeout(20), limit:
+                await current().verify_session()
                 yield
+                await current().verify_session()
         except (Unavailable, TimeoutError):
             raise ValueError(
                 "Unavailable selection, unsupported filters or expired request. Check capabilities and repeat the search."
@@ -138,7 +155,9 @@ def server(browse: Browse) -> FastMCP:
         """Report synthetic capabilities. No server-wide job counts or indexing totals."""
         async with bounded():
             return {
-                "source": "synthetic",
+                "source": "restricted"
+                if current().scope.approved_assets is not None
+                else "synthetic",
                 "contract": "4.0.0",
                 "features": sorted(await current().features()),
                 "processing": "not authorized",

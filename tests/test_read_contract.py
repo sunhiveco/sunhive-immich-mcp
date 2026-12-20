@@ -5,10 +5,12 @@ from uuid import UUID
 
 import httpx
 import pytest
+from mcp.shared.memory import create_connected_server_and_client_session
 
 from sunhive_immich.adapters.credentials import read_secret
 from sunhive_immich.adapters.demo import OWNER, Demo
 from sunhive_immich.adapters.immich import PILOT, Immich
+from sunhive_immich.adapters.mcp_server import server
 from sunhive_immich.adapters.patch_contract import AssetPatch
 from sunhive_immich.adapters.render import Renderer
 from sunhive_immich.application.browse import Browse
@@ -166,15 +168,25 @@ def test_pilot_requires_identity_and_restricts_upstream_queries():
             base_url="https://demo.invalid/api/", transport=httpx.MockTransport(invoke)
         ) as client:
             api = Immich(client)
+            approved = frozenset(UUID(row["id"]) for row in demo.rows)
+            with pytest.raises(Unavailable):
+                await Browse.pilot(api, Renderer(), OWNER, album, approved=frozenset())
             for expected, target in [(other, album), (OWNER, UUID(int=0))]:
                 with pytest.raises(Unavailable):
-                    await Browse.pilot(api, Renderer(), expected, target)
-            app = await Browse.pilot(api, Renderer(), OWNER, album, frozenset([other]))
+                    await Browse.pilot(api, Renderer(), expected, target, approved=approved)
+            app = await Browse.pilot(
+                api, Renderer(), OWNER, album, approved=approved, excluded=frozenset([other])
+            )
             assert (await app.count(Query()))["count"] == 3
             assert (await app.count(Query(folder="scenes")))["count"] == 3
             assert (await app.count(Query(folder="/synthetic/scenes")))["count"] == 0
             assert not (await app.search(Query(albums=(other,))))["items"]
             assert not (await app.search(Query(unfiled=True)))["items"]
+            one = UUID(demo.rows[1]["id"])
+            narrow = await Browse.pilot(api, Renderer(), OWNER, album, approved=frozenset([one]))
+            assert (await narrow.count(Query()))["count"] == 1
+            with pytest.raises(Unavailable):
+                await narrow.search(Query(reference=UUID(demo.rows[4]["id"])))
 
     asyncio.run(scenario())
 
@@ -212,5 +224,36 @@ def test_admin_or_unknown_role_refused(admin):
         ) as client:
             with pytest.raises(Unavailable):
                 await Immich(client).principal()
+
+    asyncio.run(scenario())
+
+
+def test_revoked_pilot_after_search_suppresses_output():
+    async def scenario():
+        demo = Demo()
+        revoked = False
+
+        def invoke(request):
+            nonlocal revoked
+            if request.method == "POST":
+                revoked = True
+            if request.url.path.endswith("/users/me") and revoked:
+                return httpx.Response(200, json={"id": str(UUID(int=9)), "isAdmin": False})
+            return demo(request)
+
+        async with httpx.AsyncClient(
+            base_url="https://demo.invalid/api/", transport=httpx.MockTransport(invoke)
+        ) as client:
+            item = demo.rows[1]["id"]
+            app = await Browse.pilot(
+                Immich(client),
+                Renderer(),
+                OWNER,
+                UUID(int=200, version=4),
+                approved=frozenset([UUID(item)]),
+            )
+            async with create_connected_server_and_client_session(server(app)) as session:
+                reply = await session.call_tool("search_photos", {})
+                assert revoked and reply.isError and item not in str(reply)
 
     asyncio.run(scenario())
