@@ -1,4 +1,4 @@
-"""Explicit v4 read routes. Production transport is intentionally absent from bootstrap."""
+"""Explicit v4 read routes. The caller supplies an origin-bound transport."""
 
 import asyncio
 from datetime import datetime
@@ -22,6 +22,7 @@ class _Identity(BaseModel):
 
 class _User(_Identity):
     isAdmin: StrictBool
+    name: str | None = None
 
 
 class _Tag(_Identity):
@@ -174,14 +175,20 @@ class Immich:
         if (await self._get("server/version", _Version)).major != 4:
             raise Unavailable
 
-    async def principal(self) -> UUID:
-        key = await self._get("api-keys/me", _Permissions)
-        if frozenset(key.permissions) != PILOT:
-            raise Unavailable
+    async def permissions(self) -> frozenset[str]:
+        return frozenset((await self._get("api-keys/me", _Permissions)).permissions)
+
+    async def account(self) -> tuple[UUID, bool, str | None]:
         user = await self._get("users/me", _User)
-        if user.isAdmin:
+        return user.id, user.isAdmin, user.name
+
+    async def principal(self) -> UUID:
+        if await self.permissions() != PILOT:
             raise Unavailable
-        return user.id
+        owner, admin, _ = await self.account()
+        if admin:
+            raise Unavailable
+        return owner
 
     async def features(self) -> frozenset[str]:
         data = await self._get("server/features", dict[str, StrictBool])

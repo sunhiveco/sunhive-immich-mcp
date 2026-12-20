@@ -1,4 +1,4 @@
-"""TLS-only loopback transport for a separately provisioned, authenticated tunnel."""
+"""TLS-only transport for a fixed HTTPS origin or an authenticated loopback tunnel."""
 
 import re
 import ssl
@@ -74,6 +74,29 @@ def restricted_client(
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_verify_locations(cafile=str(ca_file))
     origin = httpx.URL(f"https://127.0.0.1:{port}/")
+    return _client(origin, token, context, identity_only)
+
+
+def https_client(host: str, token: str, *, identity_only: bool = True) -> httpx.AsyncClient:
+    """Accept only a configured DNS hostname on the standard HTTPS port."""
+    labels = host.split(".")
+    if (
+        not token
+        or len(host) > 253
+        or len(labels) < 2
+        or labels[-1].isdigit()
+        or any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", part) for part in labels)
+    ):
+        raise Unavailable
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_default_certs()
+    return _client(httpx.URL(f"https://{host}/"), token, context, identity_only)
+
+
+def _client(
+    origin: httpx.URL, token: str, context: ssl.SSLContext, identity_only: bool
+) -> httpx.AsyncClient:
     return httpx.AsyncClient(
         base_url=origin.join("api/"),
         transport=_BoundTransport(origin, token, context, identity_only),

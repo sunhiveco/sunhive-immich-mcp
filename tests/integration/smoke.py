@@ -10,12 +10,10 @@ import subprocess
 from uuid import UUID
 
 import httpx
-from mcp.shared.memory import create_connected_server_and_client_session
 from PIL import Image, ImageDraw, ImageFont
-from tunnel import fixture_tunnel
+from tunnel import fixture_tunnel, pilot_session
 
 from sunhive_immich.adapters.immich import Immich
-from sunhive_immich.adapters.mcp_server import server
 from sunhive_immich.adapters.render import ContainerRenderer
 from sunhive_immich.application.browse import Browse
 from sunhive_immich.domain.photos import Query, Unavailable
@@ -178,7 +176,7 @@ async def main():
     image_id = subprocess.check_output(
         ["docker", "image", "inspect", "sunhive-m9:ci", "--format", "{{.Id}}"], text=True
     ).strip()
-    async with fixture_tunnel(url, secret, UUID(user["id"])) as secured:
+    async with fixture_tunnel(url, secret, UUID(user["id"])) as (secured, profile):
         api = Immich(secured)
         await api.check()
         app = await Browse.pilot(
@@ -224,7 +222,12 @@ async def main():
             with Image.open(io.BytesIO(picture)) as decoded:
                 assert not decoded.getexif()
                 decoded.verify()
-        async with create_connected_server_and_client_session(server(app)) as session:
+        with profile.open("a") as config:
+            config.write(
+                f'[photos]\nalbum="{pilot}"\napproved=["{mine}"]\nrenderer_image="{image_id}"\n'
+            )
+        async with pilot_session(profile, photos=True) as session:
+            assert len((await session.list_tools()).tools) == 9
             page_result = await session.call_tool("search_photos", {"limit": 10})
             assert not page_result.isError
             result = page_result.structuredContent

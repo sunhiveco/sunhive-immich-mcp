@@ -1,6 +1,6 @@
 # Architecture
 
-The unit of isolation is a single MCP session over stdio or authenticated loopback HTTP. Bootstrap builds a private in-memory HTTP transport and supplies the application with its library, renderer and owner policy. No command-line or environment switch selects a live endpoint.
+The unit of isolation is a single MCP session over stdio or authenticated loopback HTTP. Bootstrap builds a private in-memory HTTP transport and supplies the application with its library, renderer and owner policy. The explicit [stdio pilot](PILOT.md) selects a private profile. Its default transport allows only three identity routes.
 
 | Path inside src/sunhive_immich | Responsibility | Allowed project dependencies |
 |---|---|---|
@@ -11,6 +11,7 @@ The unit of isolation is a single MCP session over stdio or authenticated loopba
 | adapters/mcp_server.py | Tool schemas, concurrency and safe output | Application and domain |
 | adapters/http_server.py | Loopback listener and authentication | None |
 | adapters/restricted.py | TLS trust, destination and method restrictions, key injection | Domain |
+| adapters/profile.py | Strict local policy and approved asset IDs | Domain |
 | adapters/credentials.py | Private key file validation, disconnected from demo | Domain |
 | adapters/patch_contract.py | Field omission and clear semantics, no write transport | None |
 | adapters/demo.py | Deterministic partial API fixtures | None |
