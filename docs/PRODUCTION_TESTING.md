@@ -1,6 +1,6 @@
 # Pilot checklist
 
-Live mode is unavailable in this build. M9 requires separate operator approval.
+The CLI cannot connect to a live endpoint. The [identity preflight](M9.md#identity-preflight) requires separate operator approval, as does any later photo access.
 
 1. Verify hosted CI, real disposable v4 integration, user isolation, revoked access, original-download denial, image limits, capability detection, logs and client compatibility.
 2. Bind one ordinary pilot identity to a read-only key stored in a secret manager outside the checkout. Use a dedicated non-admin account holding only generated test data in one private album. Confirm the [exact four permissions](PERMISSIONS.md), owner and album IDs. Exclude direct share links. The application scope is narrower than the key. Never use an all-access key.

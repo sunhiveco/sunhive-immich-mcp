@@ -10,6 +10,7 @@ The unit of isolation is a single MCP session over stdio or authenticated loopba
 | adapters/immich.py and v4_search.py | v4 DTO validation, route choice, filters, cursor, media limits | Domain |
 | adapters/mcp_server.py | Tool schemas, concurrency and safe output | Application and domain |
 | adapters/http_server.py | Loopback listener and authentication | None |
+| adapters/restricted.py | TLS trust, destination and method restrictions, key injection | Domain |
 | adapters/credentials.py | Private key file validation, disconnected from demo | Domain |
 | adapters/patch_contract.py | Field omission and clear semantics, no write transport | None |
 | adapters/demo.py | Deterministic partial API fixtures | None |
@@ -20,4 +21,4 @@ The domain, ports and application use the standard library. Extend a use case th
 
 A search returns a bounded page. Browse filters each asset and remembers its ID in display order. A sheet request resolves that page, verifies current ownership and visibility for each selection and fetches only the requested rendition. An unavailable item fails the sheet without renumbering the rest. No original fallback is permitted. A session retains up to 32 pages, each usable for five minutes. No media cache is persisted.
 
-[Rendering](RENDERING.md) runs in a resource-limited child interpreter. OS-level isolation remains a pilot requirement. Future worker jobs should receive short-lived input handles and resource limits. Workers must have no Immich credentials. Mutation planning and approval belong to the application layer. A database or filesystem adapter must never become an alternative path into the Immich library.
+[Rendering](RENDERING.md) runs in a resource-limited child interpreter. The restricted integration path launches a fresh networkless container for each decode. Only the synthetic demo uses the local child interpreter directly. Future worker jobs should receive short-lived input handles and resource limits. Workers must have no Immich credentials. Mutation planning and approval belong to the application layer. A database or filesystem adapter must never become an alternative path into the Immich library.

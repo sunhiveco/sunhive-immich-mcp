@@ -1,6 +1,7 @@
 """Decode bounded, untrusted renditions in a fresh interpreter without session state."""
 
 import io
+import re
 import subprocess
 import sys
 from math import ceil
@@ -27,6 +28,9 @@ def dimensions(data: bytes) -> tuple[int, int]:
 class Renderer:
     dimensions = staticmethod(dimensions)
 
+    def _command(self, mode: str) -> list[str]:
+        return [sys.executable, "-I", str(Path(__file__).resolve()), mode]
+
     def render(self, frames: list[bytes], *, sheet: bool = False, thumbnail: bool = False) -> bytes:
         from sunhive_immich.domain.photos import Unavailable
 
@@ -39,12 +43,7 @@ class Renderer:
         payload = b"".join(len(frame).to_bytes(4) + frame for frame in frames)
         try:
             result = subprocess.run(
-                [
-                    sys.executable,
-                    "-I",
-                    str(Path(__file__).resolve()),
-                    "sheet" if sheet else "thumbnail" if thumbnail else "preview",
-                ],
+                self._command("sheet" if sheet else "thumbnail" if thumbnail else "preview"),
                 input=payload,
                 env={},
                 stderr=subprocess.DEVNULL,
@@ -52,11 +51,48 @@ class Renderer:
                 timeout=8,
                 check=True,
             )
+        except subprocess.TimeoutExpired:
+            raise Unavailable("Renderer timed out") from None
+        except subprocess.CalledProcessError as exc:
+            raise Unavailable(f"Renderer exit status {exc.returncode}") from None
         except (subprocess.SubprocessError, OSError):
-            raise Unavailable from None
+            raise Unavailable("Renderer launch failed") from None
         if not (0 < len(result.stdout) <= _MAX_OUTPUT):
             raise Unavailable
         return result.stdout
+
+
+class ContainerRenderer(Renderer):
+    """Launch a disposable worker by immutable local image ID. No mounts or key inheritance."""
+
+    def __init__(self, image_id: str):
+        if not re.fullmatch(r"sha256:[a-f0-9]{64}", image_id):
+            raise ValueError("Expected an immutable local image ID")
+        self._image_id = image_id
+
+    def _command(self, mode: str) -> list[str]:
+        return [
+            "/usr/bin/docker",
+            "run",
+            "--rm",
+            "-i",
+            "--pull=never",
+            "--network=none",
+            "--read-only",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            "--user=65532:65532",
+            "--pids-limit=24",
+            "--memory=512m",
+            "--cpus=1",
+            "--log-driver=none",
+            "--entrypoint=/app/.venv/bin/python",
+            self._image_id,
+            "-I",
+            "-m",
+            "sunhive_immich.adapters.render",
+            mode,
+        ]
 
 
 def _decode(frame: bytes, sheet: bool, thumbnail: bool = False) -> Image.Image:

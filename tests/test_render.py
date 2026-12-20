@@ -3,7 +3,7 @@ import io
 import pytest
 from PIL import Image, ImageCms
 
-from sunhive_immich.adapters.render import Renderer, dimensions
+from sunhive_immich.adapters.render import ContainerRenderer, Renderer, dimensions
 from sunhive_immich.domain.photos import Unavailable
 
 
@@ -93,3 +93,19 @@ def test_single_thumbnail_enforces_media_policy():
         renderer.render([b"x" * 300_001], thumbnail=True)
     with pytest.raises(Unavailable):
         dimensions(b"bad header")
+
+
+def test_container_worker_rejects_mutable_tags_and_has_no_mounts():
+    with pytest.raises(ValueError):
+        ContainerRenderer("demo:latest")
+    command = ContainerRenderer("sha256:" + "a" * 64)._command("preview")
+    for flag in (
+        "--network=none",
+        "--read-only",
+        "--cap-drop=ALL",
+        "--pull=never",
+        "--user=65532:65532",
+        "--log-driver=none",
+    ):
+        assert flag in command
+    assert not any(opt.startswith(("--env", "--mount", "--volume", "-v", "-e")) for opt in command)
