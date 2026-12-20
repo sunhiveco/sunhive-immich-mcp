@@ -49,16 +49,21 @@ class Scope:
     allowed_albums: frozenset[UUID] = frozenset()
     excluded_albums: frozenset[UUID] = frozenset()
 
+    def candidate(self, item: Asset) -> bool:
+        return (
+            item.owner == self.owner
+            and item.id not in self.excluded
+            and item.kind in {"IMAGE", "VIDEO"}
+            and item.visibility == "timeline"
+            and not (item.archived or item.trashed or item.offline)
+        )
+
     def allows(self, item: Asset) -> bool:
         albums = {album.id for album in item.albums}
         return (
             (not self.allowed_albums or bool(self.allowed_albums & albums))
             and not self.excluded_albums.intersection(albums)
-            and item.owner == self.owner
-            and item.id not in self.excluded
-            and item.kind in {"IMAGE", "VIDEO"}
-            and item.visibility == "timeline"
-            and not (item.archived or item.trashed or item.offline)
+            and self.candidate(item)
         )
 
 

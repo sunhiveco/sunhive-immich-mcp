@@ -1,10 +1,11 @@
+import asyncio
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from secrets import token_urlsafe
 from time import monotonic
 from uuid import UUID
 
-from sunhive_immich.domain.photos import Query, Scope, Unavailable
+from sunhive_immich.domain.photos import Asset, Query, Scope, Unavailable
 from sunhive_immich.ports.library import Library, Renderer
 
 
@@ -17,7 +18,7 @@ class Selection:
 
 
 class Browse:
-    """One instance per stdio session. Never share handles between users."""
+    """One instance per MCP session. Store identifiers only, never image bytes."""
 
     def __init__(self, library: Library, renderer: Renderer, scope: Scope) -> None:
         self.library = library
@@ -32,6 +33,60 @@ class Browse:
             raise Unavailable
         return page
 
+    async def _authorized(self, asset_id: UUID) -> Asset | None:
+        asset = await self.library.lookup(asset_id)
+        if asset.id != asset_id or not self.scope.candidate(asset):
+            return None
+        asset = replace(asset, albums=await self.library.albums(asset_id))
+        if not self.scope.allows(asset):
+            return None
+        if self.scope.allowed_albums:
+            asset = replace(
+                asset, albums=tuple(a for a in asset.albums if a.id in self.scope.allowed_albums)
+            )
+        return asset
+
+    async def _require(self, asset_id: UUID) -> Asset:
+        result = await self._authorized(asset_id)
+        if result is None:
+            raise Unavailable
+        return result
+
+    async def _page(self, query: Query, cursor: str | None) -> tuple[list[Asset], str | None]:
+        if query.text or query.reference or query.ocr or query.people:
+            features = await self.library.features()
+            if (
+                (query.text or query.reference)
+                and "smartSearch" not in features
+                or query.ocr
+                and "ocr" not in features
+                or query.people
+                and "facialRecognition" not in features
+            ):
+                raise Unavailable
+        if query.reference:
+            await self._require(query.reference)
+        result = await self.library.search(query, cursor)
+        if cursor and result.cursor == cursor:
+            raise Unavailable
+        visible = []
+        for candidate in result.items:
+            if not self.scope.candidate(candidate):
+                continue
+            item = await self._authorized(candidate.id)
+            if item is None:
+                continue
+            if (
+                set(query.people) - {p.id for p in item.people}
+                or set(query.tags) - {t.id for t in item.tags}
+                or set(query.albums) - {a.id for a in item.albums}
+                or query.unfiled
+                and item.albums
+            ):
+                continue
+            visible.append(item)
+        return visible, result.cursor
+
     async def search(self, query: Query, after: str | None = None) -> dict[str, object]:
         cursor = None
         if after is not None:
@@ -39,19 +94,14 @@ class Browse:
             if not previous.cursor or previous.query != query:
                 raise Unavailable
             cursor = previous.cursor
-        result = await self.library.search(query, cursor)
-        if cursor and result.cursor == cursor:
-            raise Unavailable
-        visible = [a for a in result.items if self.scope.allows(a)]
+        visible, token = await self._page(query, cursor)
         key = token_urlsafe(18)
-        self.pages[key] = Selection(
-            tuple(a.id for a in visible), query, result.cursor, monotonic() + 300
-        )
+        self.pages[key] = Selection(tuple(a.id for a in visible), query, token, monotonic() + 300)
         if len(self.pages) > 32:
             self.pages.popitem(last=False)
         return {
             "sheet": key,
-            "more": result.cursor is not None,
+            "more": token is not None,
             "count": len(visible),
             "items": [
                 {"number": i, "id": str(a.id), "kind": a.kind, "date": a.taken.date().isoformat()}
@@ -59,15 +109,45 @@ class Browse:
             ],
         }
 
-    async def image(self, handle: str, number: int | None = None) -> bytes:
+    async def count(self, query: Query) -> dict[str, object]:
+        """Only report exact counts when all result pages were visited."""
+        if query.random:
+            raise Unavailable
+        query = replace(query, limit=25)
+        seen: set[UUID] = set()
+        cursors: set[str] = set()
+        cursor = None
+        for _ in range(4):
+            items, cursor = await self._page(query, cursor)
+            seen.update(item.id for item in items)
+            if not cursor:
+                return {"count": len(seen), "complete": True}
+            if cursor in cursors:
+                raise Unavailable
+            cursors.add(cursor)
+        return {
+            "count": len(seen),
+            "complete": False,
+            "reason": "Narrow the query to count all matches.",
+        }
+
+    async def selection(self, handle: str) -> list[Asset]:
+        items = [await self._require(asset_id) for asset_id in self._resolve(handle).ids]
+        self._resolve(handle)
+        return items
+
+    async def image(
+        self, handle: str, number: int | None = None, *, thumbnail: bool = False
+    ) -> bytes:
         ids = self._resolve(handle).ids
         if not ids or (number is not None and not 1 <= number <= len(ids)):
             raise Unavailable
         frames: list[bytes] = []
         for asset_id in ids if number is None else (ids[number - 1],):
-            current = await self.library.lookup(asset_id)
-            if current.id != asset_id or not self.scope.allows(current):
-                raise Unavailable
-            frames.append(await self.library.rendition(asset_id, preview=number is not None))
+            await self._require(asset_id)
+            frames.append(
+                await self.library.rendition(asset_id, preview=number is not None and not thumbnail)
+            )
+        result = await asyncio.to_thread(self.renderer.render, frames, sheet=number is None)
         self._resolve(handle)
-        return self.renderer.render(frames, sheet=number is None)
+        return result

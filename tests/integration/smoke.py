@@ -12,7 +12,9 @@ import httpx
 from PIL import Image
 
 from sunhive_immich.adapters.immich import Immich
-from sunhive_immich.domain.photos import Query
+from sunhive_immich.adapters.render import Renderer
+from sunhive_immich.application.browse import Browse
+from sunhive_immich.domain.photos import Query, Scope, Unavailable
 
 
 def fixture_url():
@@ -115,6 +117,21 @@ async def main():
         data = await api.rendition(UUID(mine), preview=False)
         with Image.open(io.BytesIO(data)) as photo:
             photo.verify()
+        app = Browse(api, Renderer(), Scope(await api.principal()))
+        found = await app.search(Query(limit=10))
+        assert [row["id"] for row in found["items"]] == [mine]
+        assert await app.count(Query()) == {"count": 1, "complete": True}
+        for number in (None, 1):
+            picture = await app.image(found["sheet"], number)
+            with Image.open(io.BytesIO(picture)) as decoded:
+                assert not decoded.getexif()
+                decoded.verify()
+        for forbidden in [archived, shared]:
+            try:
+                await app.search(Query(reference=UUID(forbidden)))
+            except Unavailable:
+                continue
+            raise AssertionError("restricted reference accepted")
         print("Immich v4 scoped metadata, image and denial checks passed")
 
 

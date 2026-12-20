@@ -1,36 +1,130 @@
+"""Decode bounded, untrusted renditions in a fresh interpreter without session state."""
+
 import io
+import subprocess
+import sys
 from math import ceil
+from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageCms, ImageDraw, ImageFont, ImageOps
 
-from sunhive_immich.domain.photos import Unavailable
+_MAX_OUTPUT = 1_500_000
+_MAX_PROFILE = 512_000
+_BACKGROUND = "#142233"
 
 
 class Renderer:
     def render(self, frames: list[bytes], *, sheet: bool) -> bytes:
+        from sunhive_immich.domain.photos import Unavailable
+
         if not 1 <= len(frames) <= (25 if sheet else 1):
             raise Unavailable
+        limit = 300_000 if sheet else 4_000_000
+        if any(not 0 < len(frame) <= limit for frame in frames):
+            raise Unavailable
+        # Only framed bytes cross the process boundary. No file paths, tokens or pickle.
+        payload = b"".join(len(frame).to_bytes(4) + frame for frame in frames)
+        try:
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    str(Path(__file__).resolve()),
+                    "sheet" if sheet else "preview",
+                ],
+                input=payload,
+                env={},
+                stderr=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                timeout=8,
+                check=True,
+            )
+        except (subprocess.SubprocessError, OSError):
+            raise Unavailable from None
+        if not (0 < len(result.stdout) <= _MAX_OUTPUT):
+            raise Unavailable
+        return result.stdout
+
+
+def _decode(frame: bytes, sheet: bool) -> Image.Image:
+    # Pillow can reduce a 16-bit RGB PNG to 8-bit before exposing its mode.
+    if frame.startswith(b"\x89PNG\r\n\x1a\n") and (frame[24] > 8 or b"cICP" in frame):
+        raise ValueError
+    if any(marker in frame for marker in (b"hdrgm:", b"hdr-gain-map", b"urn:iso:std:iso:ts:21496")):
+        raise ValueError
+    with Image.open(io.BytesIO(frame), formats=["JPEG", "PNG", "WEBP"]) as src:
+        if max(src.size) > (512 if sheet else 2048) or getattr(src, "n_frames", 1) != 1:
+            raise ValueError
+        if src.mode not in {"RGB", "RGBA", "P", "L", "LA"}:
+            raise ValueError
+        oriented = ImageOps.exif_transpose(src)
+        profile = oriented.info.get("icc_profile")
+        rgba = oriented.convert("RGBA")
+        rgb = rgba.convert("RGB")
+        if profile is not None:
+            if not isinstance(profile, bytes) or not 0 < len(profile) <= _MAX_PROFILE:
+                raise ValueError
+            source = ImageCms.ImageCmsProfile(io.BytesIO(profile))
+            target = ImageCms.createProfile("sRGB")
+            transform = ImageCms.buildTransform(source, target, "RGB", "RGB")
+            converted = ImageCms.applyTransform(rgb, transform)
+            if converted is None:
+                raise ValueError
+            rgb = converted
+        # Flatten transparency before resizing so hidden pixels cannot leak into previews.
+        photo = Image.new("RGB", oriented.size, _BACKGROUND)
+        photo.paste(rgb, mask=rgba.getchannel("A"))
+        photo.thumbnail((232, 166) if sheet else (1024, 1024))
+        return photo
+
+
+def _render(frames: list[bytes], sheet: bool) -> bytes:
+    if sheet:
         columns = min(5, len(frames))
-        output = Image.new("RGB", (columns * 240, ceil(len(frames) / columns) * 204), "#142233")
+        size = (columns * 240, ceil(len(frames) / columns) * 204)
+        output = Image.new("RGB", size, _BACKGROUND)
         draw = ImageDraw.Draw(output)
         font = ImageFont.load_default(size=18)
         for i, frame in enumerate(frames):
-            try:
-                with Image.open(io.BytesIO(frame), formats=["JPEG", "PNG", "WEBP"]) as src:
-                    edge = 512 if sheet else 2048
-                    if max(src.size) > edge or getattr(src, "n_frames", 1) != 1:
-                        raise Unavailable
-                    photo = ImageOps.exif_transpose(src).convert("RGB")
-                    photo.thumbnail((232, 166) if sheet else (1024, 1024))
-            except (ValueError, OSError, Image.DecompressionBombError):
-                raise Unavailable from None
-            if sheet:
-                x, y = (i % columns) * 240, (i // columns) * 204
-                output.paste(photo, (x + (240 - photo.width) // 2, y + (174 - photo.height) // 2))
-                draw.text((x + 120, y + 186), f"{i + 1:02}", font=font, anchor="mm", fill="white")
-            else:
-                output = Image.new("RGB", photo.size)
-                output.paste(photo)
-        buffer = io.BytesIO()
-        output.save(buffer, format="JPEG", quality=84)
-        return buffer.getvalue()
+            photo = _decode(frame, True)
+            x, y = (i % columns) * 240, (i // columns) * 204
+            output.paste(photo, (x + (240 - photo.width) // 2, y + (174 - photo.height) // 2))
+            draw.text((x + 120, y + 186), f"{i + 1:02}", font=font, anchor="mm", fill="white")
+    else:
+        output = _decode(frames[0], False)
+    buffer = io.BytesIO()
+    output.save(buffer, format="JPEG", quality=84)
+    if buffer.tell() > _MAX_OUTPUT:
+        raise ValueError
+    return buffer.getvalue()
+
+
+def _worker() -> None:
+    if sys.platform.startswith("linux"):
+        import resource
+
+        for key, cap in (
+            (resource.RLIMIT_CPU, 6),
+            (resource.RLIMIT_AS, 512 * 1024 * 1024),
+            (resource.RLIMIT_CORE, 0),
+        ):
+            _, hard = resource.getrlimit(key)
+            bound = cap if hard == resource.RLIM_INFINITY else min(hard, cap)
+            resource.setrlimit(key, (bound, bound))
+    sheet = sys.argv[1] == "sheet"
+    frames: list[bytes] = []
+    while header := sys.stdin.buffer.read(4):
+        length = int.from_bytes(header)
+        if len(header) != 4 or not 0 < length <= (300_000 if sheet else 4_000_000):
+            raise ValueError
+        if len(frames) >= (25 if sheet else 1):
+            raise ValueError
+        frame = sys.stdin.buffer.read(length)
+        if len(frame) != length:
+            raise ValueError
+        frames.append(frame)
+    sys.stdout.buffer.write(_render(frames, sheet))
+
+
+if __name__ == "__main__":
+    _worker()

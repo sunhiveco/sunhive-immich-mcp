@@ -23,7 +23,16 @@ def test_stdio_round_trip():
         ):
             await client.initialize()
             tools = (await client.list_tools()).tools
-            assert {t.name for t in tools} == {"search_photos", "get_contact_sheet", "get_preview"}
+            assert {t.name for t in tools} == {
+                "search_photos",
+                "get_contact_sheet",
+                "get_preview",
+                "get_thumbnail",
+                "list_relations",
+                "count_photos",
+                "get_capabilities",
+                "inspect_library",
+            }
             assert all(t.annotations.readOnlyHint for t in tools)
             result = await client.call_tool("search_photos", {"text": "sunset", "limit": 2})
             assert not result.isError, result.content
@@ -40,6 +49,18 @@ def test_stdio_round_trip():
                 with Image.open(io.BytesIO(base64.b64decode(part.data))) as image:
                     assert image.size == size and not image.getexif()
                     image.verify()
+            for name, args, field in [
+                ("get_capabilities", {}, "features"),
+                ("inspect_library", {"sheet": page["sheet"]}, "by_month"),
+                ("list_relations", {"category": "people", "sheet": page["sheet"]}, "matches"),
+                ("count_photos", {"filters": {"ocr": "ticket"}}, "count"),
+            ]:
+                response = await client.call_tool(name, args)
+                assert not response.isError and field in response.structuredContent
+            similar = await client.call_tool(
+                "search_photos", {"filters": {"reference": page["items"][0]["id"]}}
+            )
+            assert similar.structuredContent["count"] == 5
             denied = await client.call_tool("get_preview", {"sheet": "expired", "number": 1})
             assert denied.isError
 
