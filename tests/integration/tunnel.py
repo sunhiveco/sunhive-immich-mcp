@@ -124,9 +124,19 @@ async def fixture_tunnel(url, secret, expected_owner, *, admin=False):
                     with profile.open("a") as config:
                         config.write("allow_admin=true\n")
                 async with pilot_session(profile) as session:
-                    assert [t.name for t in (await session.list_tools()).tools] == [
-                        "verify_identity"
-                    ]
+                    assert {t.name for t in (await session.list_tools()).tools} == {
+                        "verify_identity",
+                        "whoami",
+                    }
+                    info = await session.call_tool("whoami", {})
+                    report = info.structuredContent
+                    assert report["administrator"] is admin and report["pilot_eligible"]
+                    assert (
+                        report["permission_count"] == 4
+                        and report["key_created_at"]
+                        and report["key_updated_at"]
+                    )
+                    assert secret not in str(info) and str(expected_owner) not in str(info)
                     reply = await session.call_tool("verify_identity", {})
                     assert not reply.isError and reply.structuredContent["media_access"] is False
                     assert reply.structuredContent["administrator"] is admin

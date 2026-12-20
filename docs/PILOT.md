@@ -27,7 +27,12 @@ Configure a local desktop client with the installed executable. Use its absolute
 }
 ```
 
-For another private configuration append `--config` and its absolute path as separate arguments. No key belongs in the arguments, environment or conversation. The client lists one tool, `verify_identity`. It checks the v4 server, current key and expected UUID and role policy each time. The response omits names, UUIDs and credentials. The command never starts an HTTP listener. A failed check requires review of the profile and key.
+For another private configuration append `--config` and its absolute path as separate arguments. No key belongs in the arguments, environment or conversation. Identity mode lists two tools. Both take no arguments and read only the locally configured key.
+
+- `whoami` lists current grants, key creation and update dates, and differences from the pilot permission set. It reports administrator status and whether the account matches the configured owner when user access is available. A key with extra permissions can be diagnosed without authorizing the pilot.
+- `verify_identity` requires a compatible v4 server, an exact permission match and an approved account and role.
+
+Never paste a key into a tool call. The response omits names, UUIDs and credentials. The command never starts an HTTP listener. A failed check requires review of the profile and key.
 
 ## Optional administrator account
 

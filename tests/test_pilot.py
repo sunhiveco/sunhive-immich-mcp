@@ -83,7 +83,13 @@ def test_identity_only_stdio_role_and_account(monkeypatch, tmp_path, setting, al
     async def test_server(self):
         nonlocal user, admin
         async with create_connected_server_and_client_session(self) as session:
-            assert [t.name for t in (await session.list_tools()).tools] == ["verify_identity"]
+            assert {t.name for t in (await session.list_tools()).tools} == {
+                "verify_identity",
+                "whoami",
+            }
+            report = (await session.call_tool("whoami", {})).structuredContent
+            assert report["pilot_eligible"] is allowed
+            assert report["administrator"] and report["expected_account"]
             first = await session.call_tool("verify_identity", {})
             assert first.isError is (not allowed)
             if allowed:
@@ -97,7 +103,7 @@ def test_identity_only_stdio_role_and_account(monkeypatch, tmp_path, setting, al
             assert not verified.isError
             assert verified.structuredContent["administrator"] is False
             assert "synthetic-token" not in str(verified)
-            assert calls == ["/api/server/version", "/api/api-keys/me", "/api/users/me"] * 3
+            assert calls == ["/api/server/version", "/api/api-keys/me", "/api/users/me"] * 4
 
     monkeypatch.setattr(bootstrap, "https_client", connect)
     monkeypatch.setattr(
@@ -113,3 +119,72 @@ def test_identity_only_stdio_role_and_account(monkeypatch, tmp_path, setting, al
 def test_admin_requires_literal_boolean(value):
     with pytest.raises(Unavailable):
         Profile.parse((BASE + "allow_admin=" + value).encode())
+
+
+def test_whoami_reports_scope_changes_without_granting_access():
+    import httpx
+
+    from sunhive_immich.adapters.demo import OWNER, Demo
+    from sunhive_immich.adapters.immich import PILOT, Immich
+    from sunhive_immich.adapters.mcp_server import identity_server
+
+    demo = Demo()
+    scopes = [*PILOT, "asset.delete", "asset.download"]
+    user_calls = 0
+
+    def handle(request):
+        nonlocal user_calls
+        if request.url.path == "/api/api-keys/me":
+            return httpx.Response(
+                200,
+                json={"name": "private-label", "secret": "synthetic-token", "permissions": scopes},
+            )
+        if request.url.path == "/api/users/me":
+            user_calls += 1
+            return httpx.Response(
+                200, json={"id": str(OWNER), "isAdmin": False, "email": "private@example.invalid"}
+            )
+        assert request.url.path == "/api/server/version"
+        return demo(request)
+
+    async def scenario():
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handle), base_url="https://demo.invalid/api/"
+        ) as client:
+            library = Immich(client)
+
+            async def verify():
+                await library.principal()
+                return {"verified": True}
+
+            app = identity_server(verify, lambda: library.whoami(OWNER))
+            async with create_connected_server_and_client_session(app) as session:
+                reply = await session.call_tool("whoami", {})
+                for value in (
+                    "private-label",
+                    "synthetic-token",
+                    str(OWNER),
+                    "private@example.invalid",
+                ):
+                    assert value not in str(reply)
+                report = reply.structuredContent
+                assert report["permissions"] == sorted(scopes)
+                assert report["extra_permissions"] == ["asset.delete", "asset.download"]
+                assert not report["pilot_eligible"] and not report["media_access"]
+                assert (await session.call_tool("verify_identity", {})).isError
+                scopes[:] = ["asset.view"]
+                report = (await session.call_tool("whoami", {})).structuredContent
+                assert report["missing_permissions"] == sorted(PILOT - {"asset.view"})
+                assert report["administrator"] is None and report["expected_account"] is None
+                assert user_calls == 1
+                scopes[:] = ["all"]
+                report = (await session.call_tool("whoami", {})).structuredContent
+                assert report["all_permissions"] and not report["missing_permissions"]
+                assert not report["pilot_eligible"]
+                scopes[:] = list(PILOT)
+                assert not (await library.whoami(UUID(int=7)))["pilot_eligible"]
+                assert (await session.call_tool("whoami", {})).structuredContent["pilot_eligible"]
+                scopes[:] = ["synthetic-token"]
+                assert (await session.call_tool("whoami", {})).isError
+
+    asyncio.run(scenario())
