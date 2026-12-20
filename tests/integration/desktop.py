@@ -59,7 +59,7 @@ async def main(window):
         thumb = ImageTk.getimage(preview).convert("RGB").resize((232, 155))
         pixels = ImageTk.getimage(contact).convert("RGB")
         scores = [
-            difference(thumb, pixels.crop((i * 240 + 4, 5, i * 240 + 236, 160))) for i in range(3)
+            difference(thumb, pixels.crop((i * 240 + 4, 9, i * 240 + 236, 164))) for i in range(3)
         ]
         assert scores[1] < 6 and scores[1] + 5 < min(scores[0], scores[2]), scores
     async with (

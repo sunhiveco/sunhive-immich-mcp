@@ -178,7 +178,7 @@ async def main():
     image_id = subprocess.check_output(
         ["docker", "image", "inspect", "sunhive-m9:ci", "--format", "{{.Id}}"], text=True
     ).strip()
-    async with fixture_tunnel(url, secret) as secured:
+    async with fixture_tunnel(url, secret, UUID(user["id"])) as secured:
         api = Immich(secured)
         await api.check()
         app = await Browse.pilot(

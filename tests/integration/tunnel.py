@@ -8,11 +8,13 @@ import tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
+from uuid import UUID
 
 import httpx
 
 from sunhive_immich.adapters.credentials import read_secret
 from sunhive_immich.adapters.restricted import restricted_client
+from sunhive_immich.bootstrap import verify_pilot_identity
 from sunhive_immich.domain.photos import Unavailable
 
 
@@ -54,7 +56,7 @@ async def relay(reader, writer):
 
 
 @asynccontextmanager
-async def fixture_tunnel(url, secret):
+async def fixture_tunnel(url, secret, expected_owner):
     host = urlsplit(url)
     assert host.hostname == "127.0.0.1" and host.port
     assert os.getenv("RUNNER_ENVIRONMENT") == "github-hosted"
@@ -81,7 +83,24 @@ async def fixture_tunnel(url, secret):
                     pass
                 else:
                     raise AssertionError("unexpected trust root accepted")
-            async with restricted_client(port, cert, read_secret(secret_path)) as client:
+            args = dict(port=port, ca_file=cert, key_file=secret_path)
+            await verify_pilot_identity(**args, expected_owner=expected_owner)
+            try:
+                await verify_pilot_identity(**args, expected_owner=UUID(int=1))
+            except Unavailable:
+                pass
+            else:
+                raise AssertionError("mismatched identity accepted")
+            async with restricted_client(port, cert, read_secret(secret_path)) as identity:
+                try:
+                    await identity.post("search/metadata", json={})
+                except Unavailable:
+                    pass
+                else:
+                    raise AssertionError("preflight allowed a library query")
+            async with restricted_client(
+                port, cert, read_secret(secret_path), identity_only=False
+            ) as client:
                 response = await client.get("users/me")
                 assert response.status_code == 200 and "x-api-key" not in response.request.headers
                 try:

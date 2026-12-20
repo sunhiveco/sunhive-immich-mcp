@@ -14,6 +14,7 @@ _READ = re.compile(
     rf"|assets/{_ID}/thumbnail\?size=(?:thumbnail|preview)"
     rf"|albums\?(?:assetId={_ID}|id={_ID}&isOwned=true&isShared=false))"
 )
+_IDENTITY = {b"/api/server/version", b"/api/api-keys/me", b"/api/users/me"}
 _SEARCH = re.compile(r"/api/search/(?:metadata|smart|random)")
 
 
@@ -38,7 +39,10 @@ def _allowed(request: httpx.Request, endpoint: httpx.URL) -> bool:
 
 
 class _BoundTransport(httpx.AsyncBaseTransport):
-    def __init__(self, endpoint: httpx.URL, token: str, context: ssl.SSLContext):
+    def __init__(
+        self, endpoint: httpx.URL, token: str, context: ssl.SSLContext, identity_only: bool
+    ):
+        self._identity_only = identity_only
         self._endpoint = endpoint
         self._token = token
         self._inner = httpx.AsyncHTTPTransport(verify=context, trust_env=False, retries=0)
@@ -46,6 +50,10 @@ class _BoundTransport(httpx.AsyncBaseTransport):
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         if not _allowed(request, self._endpoint):
             raise Unavailable
+        if self._identity_only and request.url.raw_path not in _IDENTITY:
+            raise Unavailable
+        if request.url.raw_path == b"/api/server/version":
+            return await self._inner.handle_async_request(request)
         request.headers["x-api-key"] = self._token
         try:
             return await self._inner.handle_async_request(request)
@@ -56,7 +64,9 @@ class _BoundTransport(httpx.AsyncBaseTransport):
         await self._inner.aclose()
 
 
-def restricted_client(port: int, ca_file: Path, token: str) -> httpx.AsyncClient:
+def restricted_client(
+    port: int, ca_file: Path, token: str, *, identity_only: bool = True
+) -> httpx.AsyncClient:
     """Trust only the explicit CA. Do not inherit proxies, custom trust roots or TLS key logs."""
     if type(port) is not int or not 1024 <= port <= 65535 or not token or not ca_file.is_absolute():
         raise Unavailable
@@ -66,7 +76,7 @@ def restricted_client(port: int, ca_file: Path, token: str) -> httpx.AsyncClient
     origin = httpx.URL(f"https://127.0.0.1:{port}/")
     return httpx.AsyncClient(
         base_url=origin.join("api/"),
-        transport=_BoundTransport(origin, token, context),
+        transport=_BoundTransport(origin, token, context, identity_only),
         trust_env=False,
         follow_redirects=False,
         timeout=6,
