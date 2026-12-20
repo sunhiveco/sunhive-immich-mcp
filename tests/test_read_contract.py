@@ -121,3 +121,31 @@ def test_missing_ai_is_not_silently_ignored():
                     await app.search(query)
 
     asyncio.run(scenario())
+
+
+def test_revoke_during_rendition_and_link_only_membership():
+    async def scenario():
+        demo = Demo()
+        linked = False
+
+        def serve(req):
+            if req.url.path == "/api/albums" and req.url.params.get("id") and linked:
+                assert req.url.params["isOwned"] == "true" and req.url.params["isShared"] == "false"
+                return httpx.Response(200, json=[])
+            if req.url.path.endswith("/thumbnail"):
+                demo.rows[0]["visibility"] = "hidden"
+            return demo(req)
+
+        async with httpx.AsyncClient(
+            base_url="https://demo.invalid/api/", transport=httpx.MockTransport(serve)
+        ) as client:
+            app = Browse(Immich(client), Renderer(), Scope(OWNER))
+            result = await app.search(Query(limit=3))
+            linked = True
+            with pytest.raises(Unavailable):
+                await app.image(result["sheet"], 2)
+            with pytest.raises(Unavailable):
+                await app.image(result["sheet"], 1)
+            assert (await app.search(Query(limit=10)))["count"] == 3
+
+    asyncio.run(scenario())

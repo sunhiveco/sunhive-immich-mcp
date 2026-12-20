@@ -37,7 +37,10 @@ class Browse:
         asset = await self.library.lookup(asset_id)
         if asset.id != asset_id or not self.scope.candidate(asset):
             return None
-        asset = replace(asset, albums=await self.library.albums(asset_id))
+        memberships = await self.library.albums(asset_id)
+        if memberships is None:
+            return None
+        asset = replace(asset, albums=memberships)
         if not self.scope.allows(asset):
             return None
         if self.scope.allowed_albums:
@@ -143,11 +146,16 @@ class Browse:
         if not ids or (number is not None and not 1 <= number <= len(ids)):
             raise Unavailable
         frames: list[bytes] = []
-        for asset_id in ids if number is None else (ids[number - 1],):
+        selected = ids if number is None else (ids[number - 1],)
+        for asset_id in selected:
             await self._require(asset_id)
             frames.append(
                 await self.library.rendition(asset_id, preview=number is not None and not thumbnail)
             )
-        result = await asyncio.to_thread(self.renderer.render, frames, sheet=number is None)
+        result = await asyncio.to_thread(
+            self.renderer.render, frames, sheet=number is None, thumbnail=thumbnail
+        )
+        for asset_id in selected:
+            await self._require(asset_id)
         self._resolve(handle)
         return result

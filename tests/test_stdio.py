@@ -28,6 +28,7 @@ def test_stdio_round_trip():
                 "get_contact_sheet",
                 "get_preview",
                 "get_thumbnail",
+                "get_previews",
                 "list_relations",
                 "count_photos",
                 "get_capabilities",
@@ -40,6 +41,7 @@ def test_stdio_round_trip():
             assert page["count"] == 2 and page["more"]
             for tool, extra, size in [
                 ("get_contact_sheet", {}, (480, 204)),
+                ("get_thumbnail", {"number": 1}, (288, 192)),
                 ("get_preview", {"number": 2}, (960, 640)),
             ]:
                 answer = await client.call_tool(tool, {"sheet": page["sheet"], **extra})
@@ -49,6 +51,11 @@ def test_stdio_round_trip():
                 with Image.open(io.BytesIO(base64.b64decode(part.data))) as image:
                     assert image.size == size and not image.getexif()
                     image.verify()
+            batch = await client.call_tool(
+                "get_previews", {"sheet": page["sheet"], "numbers": [2, 1]}
+            )
+            assert [part.type for part in batch.content] == ["image", "text", "image", "text"]
+            assert "960" in batch.content[1].text
             for name, args, field in [
                 ("get_capabilities", {}, "features"),
                 ("inspect_library", {"sheet": page["sheet"]}, "by_month"),

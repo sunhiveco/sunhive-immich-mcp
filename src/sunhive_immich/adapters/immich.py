@@ -24,7 +24,8 @@ class _Tag(_Identity):
     name: str = Field(max_length=256)
 
 
-class _Person(_Tag):
+class _Person(_Identity):
+    name: str | None = Field(max_length=256)
     isHidden: StrictBool
     sharedBy: list[object]
 
@@ -32,6 +33,7 @@ class _Person(_Tag):
 class _Album(_Identity):
     albumName: str = Field(max_length=256)
     shared: StrictBool
+    hasSharedLink: StrictBool
 
 
 class _Exif(BaseModel):
@@ -76,7 +78,9 @@ class _Row(_Identity):
             self.isOffline,
             self.isFavorite,
             people=tuple(
-                Label(p.id, p.name) for p in self.people or [] if not p.isHidden and not p.sharedBy
+                Label(p.id, p.name)
+                for p in self.people or []
+                if p.name and not p.isHidden and not p.sharedBy
             ),
             tags=tuple(Label(t.id, t.name) for t in self.tags or []),
             stack=self.stack.id if self.stack else None,
@@ -176,12 +180,21 @@ class Immich:
             k for k in ("smartSearch", "search", "ocr", "facialRecognition") if data.get(k)
         )
 
-    async def albums(self, asset_id: UUID) -> tuple[Label, ...]:
-        data = await self._get(f"albums?assetId={asset_id}", list[_Album])
-        # A shared membership blocks the whole asset under the conservative pilot policy.
-        if any(a.shared for a in data):
-            raise Unavailable
-        return tuple(Label(a.id, a.albumName) for a in data)
+    async def albums(self, asset_id: UUID) -> tuple[Label, ...] | None:
+        memberships = await self._get(f"albums?assetId={asset_id}", list[_Album])
+        # v4's assetId path omits shared links. Explicitly verify every membership
+        # against the owned, non-shared query before releasing names or assets.
+        allowed = []
+        for album in memberships:
+            if album.shared or album.hasSharedLink:
+                return None
+            rows = await self._get(
+                f"albums?id={album.id}&isOwned=true&isShared=false", list[_Album]
+            )
+            if len(rows) != 1 or rows[0].id != album.id or rows[0].shared or rows[0].hasSharedLink:
+                return None
+            allowed.append(Label(album.id, rows[0].albumName))
+        return tuple(allowed)
 
     async def search(self, query: Query, cursor: str | None) -> Page:
         endpoint, body = request(query, cursor)

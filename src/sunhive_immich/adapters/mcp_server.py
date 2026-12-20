@@ -7,9 +7,10 @@ from uuid import UUID
 from weakref import WeakKeyDictionary
 
 from mcp.server.fastmcp import FastMCP, Image
-from mcp.types import ToolAnnotations
+from mcp.types import ImageContent, TextContent, ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field
 
+from sunhive_immich.adapters.render import dimensions
 from sunhive_immich.application.browse import Browse
 from sunhive_immich.application.discovery import catalog, summarize
 from sunhive_immich.domain.dates import interval
@@ -145,22 +146,41 @@ def server(browse: Browse) -> FastMCP:
                 "writes": False,
             }
 
+    def picture(data: bytes) -> list[ImageContent | TextContent]:
+        width, height = dimensions(data)
+        return [
+            Image(data=data, format="jpeg").to_image_content(),
+            TextContent(type="text", text=f"{width} × {height} pixels"),
+        ]
+
     @app.tool(annotations=READ)
-    async def get_contact_sheet(sheet: Handle) -> Image:
+    async def get_contact_sheet(sheet: Handle) -> list[ImageContent | TextContent]:
         """Display numbered thumbnails on a nonempty selection for up to five minutes."""
         async with bounded():
-            return Image(data=await current().image(sheet), format="jpeg")
+            return picture(await current().image(sheet))
 
     @app.tool(annotations=READ)
-    async def get_thumbnail(sheet: Handle, number: Number) -> Image:
+    async def get_thumbnail(sheet: Handle, number: Number) -> list[ImageContent | TextContent]:
         """Show a single thumbnail or video poster from a search page."""
         async with bounded():
-            return Image(data=await current().image(sheet, number, thumbnail=True), format="jpeg")
+            return picture(await current().image(sheet, number, thumbnail=True))
 
     @app.tool(annotations=READ)
-    async def get_preview(sheet: Handle, number: Number) -> Image:
+    async def get_preview(sheet: Handle, number: Number) -> list[ImageContent | TextContent]:
         """Show a larger rendition for a one-based selection."""
         async with bounded():
-            return Image(data=await current().image(sheet, number), format="jpeg")
+            return picture(await current().image(sheet, number))
+
+    @app.tool(annotations=READ)
+    async def get_previews(
+        sheet: Handle, numbers: Annotated[list[Number], Field(min_length=1, max_length=4)]
+    ) -> list[ImageContent | TextContent]:
+        """Inspect up to four distinct numbers in the given order, each followed by its dimensions."""
+        async with bounded():
+            if len(set(numbers)) != len(numbers):
+                raise Unavailable
+            parts = [part for n in numbers for part in picture(await current().image(sheet, n))]
+            await current().selection(sheet)
+            return parts
 
     return app

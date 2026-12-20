@@ -56,6 +56,7 @@ async def main():
         create(owner, "auth/admin-sign-up", json=dict(account, name="Fixture owner"))
         session = create(owner, "auth/login", json=account)
         owner.headers["Authorization"] = "Bearer " + session["accessToken"]
+        owner_id = session["userId"]
         other = {"email": "reader@example.com", "password": secrets.token_hex(18)}
         user = create(
             owner,
@@ -78,6 +79,36 @@ async def main():
             },
         )
         assert reader.get(f"assets/{shared}").status_code == 200
+        # All four are owned by the reader, so owner filtering alone cannot pass.
+        linked = upload(reader, "cyan")
+        invited = upload(reader, "magenta")
+        overlap = upload(reader, "orange")
+        unfiled = upload(reader, "purple")
+        pilot = create(
+            reader,
+            "albums",
+            json={"albumName": "Pilot", "assetIds": [mine, linked, invited, overlap]},
+        )["id"]
+        excluded = create(reader, "albums", json={"albumName": "Excluded", "assetIds": [overlap]})[
+            "id"
+        ]
+        link_album = create(
+            reader, "albums", json={"albumName": "Link only", "assetIds": [linked]}
+        )["id"]
+        create(
+            reader,
+            "shared-links",
+            json={"type": "ALBUM", "albumId": link_album, "allowDownload": False},
+        )
+        create(
+            reader,
+            "albums",
+            json={
+                "albumName": "Invite",
+                "albumUsers": [{"userId": owner_id, "role": "viewer"}],
+                "assetIds": [invited],
+            },
+        )
         secret = create(
             reader,
             "api-keys",
@@ -93,7 +124,11 @@ async def main():
         api = Immich(client)
         await api.check()
         assert await api.principal() == UUID(user["id"])
-        assert await api.albums(UUID(mine)) == ()
+        assert await api.albums(UUID(unfiled)) == ()
+        assert await api.albums(UUID(linked)) is None
+        assert await api.albums(UUID(invited)) is None
+        memberships = await api.albums(UUID(mine))
+        assert [str(album.id) for album in memberships] == [pilot]
         await api.features()
         assert (await client.get(f"assets/{private}")).status_code in {400, 403, 404}
         assert (await client.patch(f"assets/{mine}", json={"isFavorite": True})).status_code in {
@@ -107,7 +142,7 @@ async def main():
             page = await api.search(Query(limit=10), None)
             ids = {str(asset.id) for asset in page.items}
             assert not {private, archived} & ids
-            if mine in ids:
+            if {mine, linked, invited, overlap, unfiled} <= ids:
                 ready = await client.get(f"assets/{mine}/thumbnail?size=thumbnail")
                 if ready.status_code == 200:
                     break
@@ -117,7 +152,14 @@ async def main():
         data = await api.rendition(UUID(mine), preview=False)
         with Image.open(io.BytesIO(data)) as photo:
             photo.verify()
-        app = Browse(api, Renderer(), Scope(await api.principal()))
+        scope = Scope(
+            await api.principal(),
+            allowed_albums=frozenset([UUID(pilot)]),
+            excluded_albums=frozenset([UUID(excluded)]),
+        )
+        app = Browse(api, Renderer(), scope)
+        filtered = await app.search(Query(albums=(UUID(pilot),), limit=10))
+        assert [row["id"] for row in filtered["items"]] == [mine]
         found = await app.search(Query(limit=10))
         assert [row["id"] for row in found["items"]] == [mine]
         assert await app.count(Query()) == {"count": 1, "complete": True}
@@ -126,7 +168,7 @@ async def main():
             with Image.open(io.BytesIO(picture)) as decoded:
                 assert not decoded.getexif()
                 decoded.verify()
-        for forbidden in [archived, shared]:
+        for forbidden in [archived, shared, linked, invited, overlap, unfiled]:
             try:
                 await app.search(Query(reference=UUID(forbidden)))
             except Unavailable:

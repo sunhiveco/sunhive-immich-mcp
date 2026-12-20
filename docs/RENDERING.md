@@ -5,6 +5,7 @@ The renderer accepts still JPEG, PNG and WebP renditions, including supplied vid
 | Use | Count | Input cap per frame | Output |
 |---|---|---|---|
 | Sheet | 1–25 | 300,000 bytes and 512 px per edge | Up to 5 × 5 numbered 240 × 204 cells |
+| Single thumbnail | 1 | 300,000 bytes and 512 px per edge | Up to 320 px per edge, no enlargement |
 | Preview | 1 | 4,000,000 bytes and 2048 px per edge | Up to 1024 px per edge, no enlargement |
 
 Apply EXIF orientation and convert tagged RGB using LittleCMS to sRGB. Treat untagged colors as sRGB. Flatten transparency against a fixed background and encode fresh JPEG pixels without source EXIF or ICC data. Reject unsupported profiles, profiles over 512,000 bytes, animation and outputs over 1,500,000 bytes.

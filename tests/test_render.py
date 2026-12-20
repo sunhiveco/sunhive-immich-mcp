@@ -3,7 +3,7 @@ import io
 import pytest
 from PIL import Image, ImageCms
 
-from sunhive_immich.adapters.render import Renderer
+from sunhive_immich.adapters.render import Renderer, dimensions
 from sunhive_immich.domain.photos import Unavailable
 
 
@@ -74,3 +74,22 @@ def test_invalid_input_never_launches_worker(monkeypatch, frames, sheet):
     monkeypatch.setattr("subprocess.run", unexpected)
     with pytest.raises(Unavailable):
         Renderer().render(frames, sheet=sheet)
+
+
+def test_single_thumbnail_enforces_media_policy():
+    renderer = Renderer()
+    thumb = encode(Image.new("RGB", (512, 256)))
+    assert dimensions(renderer.render([thumb], thumbnail=True)) == (320, 160)
+    assert dimensions(renderer.render([thumb])) == (512, 256)
+    small = encode(Image.new("RGB", (48, 16)))
+    assert dimensions(renderer.render([small], thumbnail=True)) == (48, 16)
+    with pytest.raises(Unavailable):
+        renderer.render([encode(Image.new("RGB", (513, 8)))], thumbnail=True)
+    with pytest.raises(Unavailable):
+        renderer.render([thumb], sheet=True, thumbnail=True)
+    with pytest.raises(Unavailable):
+        renderer.render([thumb, small], thumbnail=True)
+    with pytest.raises(Unavailable):
+        renderer.render([b"x" * 300_001], thumbnail=True)
+    with pytest.raises(Unavailable):
+        dimensions(b"bad header")

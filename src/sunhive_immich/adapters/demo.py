@@ -32,7 +32,9 @@ def _albums(i: int) -> list[dict[str, object]]:
     albums: list[dict[str, object]] = []
     for offset, name in enumerate(("Coast", "Peaks")):
         if i % 3 == offset + 1 or i == 8:
-            albums.append(dict(id=_id(200 + offset), albumName=name, shared=False))
+            albums.append(
+                dict(id=_id(200 + offset), albumName=name, shared=False, hasSharedLink=False)
+            )
     return albums
 
 
@@ -191,6 +193,7 @@ class Demo:
                     for i, row in enumerate(self.rows)
                     if asset is None or row["id"] == asset
                     for album in _albums(i)
+                    if request.url.params.get("id") in (None, album["id"])
                 }
                 return httpx.Response(200, json=list(albums.values()))
         if request.method == "POST" and path in {

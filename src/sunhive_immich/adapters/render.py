@@ -13,13 +13,24 @@ _MAX_PROFILE = 512_000
 _BACKGROUND = "#142233"
 
 
+def dimensions(data: bytes) -> tuple[int, int]:
+    """Inspect the header of a locally generated JPEG, never upstream bytes."""
+    from sunhive_immich.domain.photos import Unavailable
+
+    try:
+        with Image.open(io.BytesIO(data), formats=["JPEG"]) as output:
+            return output.size
+    except (OSError, ValueError, Image.DecompressionBombError):
+        raise Unavailable from None
+
+
 class Renderer:
-    def render(self, frames: list[bytes], *, sheet: bool) -> bytes:
+    def render(self, frames: list[bytes], *, sheet: bool = False, thumbnail: bool = False) -> bytes:
         from sunhive_immich.domain.photos import Unavailable
 
-        if not 1 <= len(frames) <= (25 if sheet else 1):
+        if (sheet and thumbnail) or not 1 <= len(frames) <= (25 if sheet else 1):
             raise Unavailable
-        limit = 300_000 if sheet else 4_000_000
+        limit = 300_000 if sheet or thumbnail else 4_000_000
         if any(not 0 < len(frame) <= limit for frame in frames):
             raise Unavailable
         # Only framed bytes cross the process boundary. No file paths, tokens or pickle.
@@ -30,7 +41,7 @@ class Renderer:
                     sys.executable,
                     "-I",
                     str(Path(__file__).resolve()),
-                    "sheet" if sheet else "preview",
+                    "sheet" if sheet else "thumbnail" if thumbnail else "preview",
                 ],
                 input=payload,
                 env={},
@@ -46,14 +57,17 @@ class Renderer:
         return result.stdout
 
 
-def _decode(frame: bytes, sheet: bool) -> Image.Image:
+def _decode(frame: bytes, sheet: bool, thumbnail: bool = False) -> Image.Image:
     # Pillow can reduce a 16-bit RGB PNG to 8-bit before exposing its mode.
     if frame.startswith(b"\x89PNG\r\n\x1a\n") and (frame[24] > 8 or b"cICP" in frame):
         raise ValueError
     if any(marker in frame for marker in (b"hdrgm:", b"hdr-gain-map", b"urn:iso:std:iso:ts:21496")):
         raise ValueError
     with Image.open(io.BytesIO(frame), formats=["JPEG", "PNG", "WEBP"]) as src:
-        if max(src.size) > (512 if sheet else 2048) or getattr(src, "n_frames", 1) != 1:
+        if (
+            max(src.size) > (512 if sheet or thumbnail else 2048)
+            or getattr(src, "n_frames", 1) != 1
+        ):
             raise ValueError
         if src.mode not in {"RGB", "RGBA", "P", "L", "LA"}:
             raise ValueError
@@ -74,11 +88,12 @@ def _decode(frame: bytes, sheet: bool) -> Image.Image:
         # Flatten transparency before resizing so hidden pixels cannot leak into previews.
         photo = Image.new("RGB", oriented.size, _BACKGROUND)
         photo.paste(rgb, mask=rgba.getchannel("A"))
-        photo.thumbnail((232, 166) if sheet else (1024, 1024))
+        edge = 320 if thumbnail else 1024
+        photo.thumbnail((232, 166) if sheet else (edge, edge))
         return photo
 
 
-def _render(frames: list[bytes], sheet: bool) -> bytes:
+def _render(frames: list[bytes], sheet: bool, thumbnail: bool) -> bytes:
     if sheet:
         columns = min(5, len(frames))
         size = (columns * 240, ceil(len(frames) / columns) * 204)
@@ -91,7 +106,7 @@ def _render(frames: list[bytes], sheet: bool) -> bytes:
             output.paste(photo, (x + (240 - photo.width) // 2, y + (174 - photo.height) // 2))
             draw.text((x + 120, y + 186), f"{i + 1:02}", font=font, anchor="mm", fill="white")
     else:
-        output = _decode(frames[0], False)
+        output = _decode(frames[0], False, thumbnail)
     buffer = io.BytesIO()
     output.save(buffer, format="JPEG", quality=84)
     if buffer.tell() > _MAX_OUTPUT:
@@ -112,10 +127,11 @@ def _worker() -> None:
             bound = cap if hard == resource.RLIM_INFINITY else min(hard, cap)
             resource.setrlimit(key, (bound, bound))
     sheet = sys.argv[1] == "sheet"
+    thumbnail = sys.argv[1] == "thumbnail"
     frames: list[bytes] = []
     while header := sys.stdin.buffer.read(4):
         length = int.from_bytes(header)
-        if len(header) != 4 or not 0 < length <= (300_000 if sheet else 4_000_000):
+        if len(header) != 4 or not 0 < length <= (300_000 if sheet or thumbnail else 4_000_000):
             raise ValueError
         if len(frames) >= (25 if sheet else 1):
             raise ValueError
@@ -123,7 +139,7 @@ def _worker() -> None:
         if len(frame) != length:
             raise ValueError
         frames.append(frame)
-    sys.stdout.buffer.write(_render(frames, sheet))
+    sys.stdout.buffer.write(_render(frames, sheet, thumbnail))
 
 
 if __name__ == "__main__":
