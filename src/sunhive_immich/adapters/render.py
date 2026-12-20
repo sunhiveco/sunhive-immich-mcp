@@ -51,8 +51,12 @@ class Renderer:
                 timeout=8,
                 check=True,
             )
+        except subprocess.TimeoutExpired:
+            raise Unavailable("Renderer timed out") from None
+        except subprocess.CalledProcessError as exc:
+            raise Unavailable(f"Renderer exit status {exc.returncode}") from None
         except (subprocess.SubprocessError, OSError):
-            raise Unavailable from None
+            raise Unavailable("Renderer launch failed") from None
         if not (0 < len(result.stdout) <= _MAX_OUTPUT):
             raise Unavailable
         return result.stdout

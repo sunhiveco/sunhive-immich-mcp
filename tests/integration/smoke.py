@@ -189,6 +189,31 @@ async def main():
             approved=frozenset(map(UUID, [mine, linked, invited, overlap])),
             excluded=frozenset([UUID(excluded)]),
         )
+        # Finish model loading and indexing before launching time-bounded decoder jobs.
+        if os.getenv("TEST_ML") == "1":
+            features = await app.features()
+            assert {"smartSearch", "ocr"} <= features, features
+            for name, query in [
+                ("semantic", Query(text="green sign")),
+                ("ocr", Query(ocr="SUNHIVE")),
+            ]:
+                for attempt in range(50):
+                    try:
+                        matches = await app.search(query)
+                    except Unavailable:
+                        matches = None
+                    if matches and [row["id"] for row in matches["items"]] == [mine]:
+                        print(f"Generated {name} search passed")
+                        break
+                    if attempt % 10 == 0:
+                        print(
+                            f"Waiting for {name} index, request accepted {matches is not None}",
+                            flush=True,
+                        )
+                    await asyncio.sleep(4)
+                else:
+                    raise RuntimeError(f"Missing {name} result")
+        print("Checking isolated rendering and MCP responses", flush=True)
         filtered = await app.search(Query(albums=(UUID(pilot),), limit=10))
         assert [row["id"] for row in filtered["items"]] == [mine]
         found = await app.search(Query(limit=10))
@@ -221,29 +246,6 @@ async def main():
             except Unavailable:
                 continue
             raise AssertionError("restricted reference accepted")
-        if os.getenv("TEST_ML") == "1":
-            features = await app.features()
-            assert {"smartSearch", "ocr"} <= features, features
-            for name, query in [
-                ("semantic", Query(text="green sign")),
-                ("ocr", Query(ocr="SUNHIVE")),
-            ]:
-                for attempt in range(50):
-                    try:
-                        matches = await app.search(query)
-                    except Unavailable:
-                        matches = None
-                    if matches and [row["id"] for row in matches["items"]] == [mine]:
-                        print(f"Generated {name} search passed")
-                        break
-                    if attempt % 10 == 0:
-                        print(
-                            f"Waiting for {name} index, request accepted {matches is not None}",
-                            flush=True,
-                        )
-                    await asyncio.sleep(4)
-                else:
-                    raise RuntimeError(f"Missing {name} result")
         print("Immich v4 scoped metadata, image and denial checks passed")
 
 
