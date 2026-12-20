@@ -9,7 +9,7 @@ import subprocess
 from uuid import UUID
 
 import httpx
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 from sunhive_immich.adapters.immich import Immich
 from sunhive_immich.adapters.render import Renderer
@@ -37,7 +37,14 @@ def create(client, route, **kwargs):
 
 def upload(client, color, visibility="timeline"):
     buffer = io.BytesIO()
-    Image.new("RGB", (480, 320), color).save(buffer, format="JPEG")
+    photo = Image.new("RGB", (480, 320), color)
+    if color == "green":
+        draw = ImageDraw.Draw(photo)
+        draw.rectangle((0, 80, 480, 240), fill="white")
+        draw.text(
+            (240, 160), "SUNHIVE", font=ImageFont.load_default(size=74), fill="black", anchor="mm"
+        )
+    photo.save(buffer, format="JPEG", quality=95)
     timestamp = "2024-04-01T09:00:00.000Z"
     fields = {"fileCreatedAt": timestamp, "fileModifiedAt": timestamp, "visibility": visibility}
     image = {"assetData": (f"{color}.jpg", buffer.getvalue(), "image/jpeg")}
@@ -176,6 +183,29 @@ async def main():
             except Unavailable:
                 continue
             raise AssertionError("restricted reference accepted")
+        if os.getenv("TEST_ML") == "1":
+            features = await app.features()
+            assert {"smartSearch", "ocr"} <= features, features
+            for name, query in [
+                ("semantic", Query(text="green sign")),
+                ("ocr", Query(ocr="SUNHIVE")),
+            ]:
+                for attempt in range(50):
+                    try:
+                        matches = await app.search(query)
+                    except Unavailable:
+                        matches = None
+                    if matches and [row["id"] for row in matches["items"]] == [mine]:
+                        print(f"Generated {name} search passed")
+                        break
+                    if attempt % 10 == 0:
+                        print(
+                            f"Waiting for {name} index, request accepted {matches is not None}",
+                            flush=True,
+                        )
+                    await asyncio.sleep(4)
+                else:
+                    raise RuntimeError(f"Missing {name} result")
         print("Immich v4 scoped metadata, image and denial checks passed")
 
 

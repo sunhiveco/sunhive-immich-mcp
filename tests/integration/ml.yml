@@ -1,0 +1,19 @@
+services:
+  server:
+    environment:
+      IMMICH_CONFIG_MACHINE_LEARNING_ENABLED: "true"
+      IMMICH_CONFIG_MACHINE_LEARNING_FACIAL_RECOGNITION_ENABLED: "false"
+    depends_on:
+      immich-machine-learning:
+        condition: service_healthy
+  immich-machine-learning:
+    image: ghcr.io/immich-app/immich-machine-learning:v4.0.0
+    volumes:
+      - models:/cache
+    environment:
+      HF_HUB_DISABLE_XET: "1"
+    healthcheck:
+      disable: false
+
+volumes:
+  models:
