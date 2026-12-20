@@ -24,15 +24,18 @@ def test_stdio_round_trip():
             await client.initialize()
             tools = (await client.list_tools()).tools
             assert {t.name for t in tools} == {
+                "edit_preview",
+                "version_list",
+                "version_compare",
                 "search_photos",
-                "get_contact_sheet",
-                "get_preview",
-                "get_thumbnail",
-                "get_previews",
-                "list_relations",
-                "count_photos",
-                "get_capabilities",
-                "inspect_library",
+                "asset_contact_sheet",
+                "asset_preview",
+                "asset_thumbnail",
+                "asset_previews",
+                "library_relations",
+                "search_count",
+                "library_capabilities",
+                "library_inspect",
             }
             assert all(t.annotations.readOnlyHint for t in tools)
             result = await client.call_tool("search_photos", {"text": "sunset", "limit": 2})
@@ -40,9 +43,9 @@ def test_stdio_round_trip():
             page = result.structuredContent
             assert page["count"] == 2 and page["more"]
             for tool, extra, size in [
-                ("get_contact_sheet", {}, (480, 204)),
-                ("get_thumbnail", {"number": 1}, (288, 192)),
-                ("get_preview", {"number": 2}, (960, 640)),
+                ("asset_contact_sheet", {}, (480, 204)),
+                ("asset_thumbnail", {"number": 1}, (288, 192)),
+                ("asset_preview", {"number": 2}, (960, 640)),
             ]:
                 answer = await client.call_tool(tool, {"sheet": page["sheet"], **extra})
                 assert not answer.isError, answer.content
@@ -51,16 +54,41 @@ def test_stdio_round_trip():
                 with Image.open(io.BytesIO(base64.b64decode(part.data))) as image:
                     assert image.size == size and not image.getexif()
                     image.verify()
+            item = {"sheet": page["sheet"], "number": 2}
+            draft = await client.call_tool(
+                "edit_preview", {**item, "rotation": 90, "saturation": 0, "max_edge": 320}
+            )
+            assert not draft.isError, draft.content
+            handle = draft.content[-1].text.split()[-1]
+            with Image.open(io.BytesIO(base64.b64decode(draft.content[0].data))) as edited:
+                assert edited.size == (213, 320)
+                assert len(set(edited.convert("RGB").getpixel((10, 10)))) == 1
+            child = await client.call_tool(
+                "edit_preview", {**item, "parent": handle, "contrast": 80}
+            )
+            history = await client.call_tool("version_list", item)
+            rows = history.structuredContent["versions"]
+            assert [row["parent"] for row in rows] == [None, handle]
+            pair = await client.call_tool(
+                "version_compare", {**item, "version": rows[1]["version"], "baseline": handle}
+            )
+            assert len(pair.content) == 4
+            assert pair.content[0].data == draft.content[0].data
+            assert pair.content[2].data == child.content[0].data
+            wrong = await client.call_tool(
+                "version_compare", {**item, "number": 1, "version": handle}
+            )
+            assert wrong.isError
             batch = await client.call_tool(
-                "get_previews", {"sheet": page["sheet"], "numbers": [2, 1]}
+                "asset_previews", {"sheet": page["sheet"], "numbers": [2, 1]}
             )
             assert [part.type for part in batch.content] == ["image", "text", "image", "text"]
             assert "960" in batch.content[1].text
             for name, args, field in [
-                ("get_capabilities", {}, "features"),
-                ("inspect_library", {"sheet": page["sheet"]}, "by_month"),
-                ("list_relations", {"category": "people", "sheet": page["sheet"]}, "matches"),
-                ("count_photos", {"filters": {"ocr": "ticket"}}, "count"),
+                ("library_capabilities", {}, "features"),
+                ("library_inspect", {"sheet": page["sheet"]}, "by_month"),
+                ("library_relations", {"category": "people", "sheet": page["sheet"]}, "matches"),
+                ("search_count", {"filters": {"ocr": "ticket"}}, "count"),
             ]:
                 response = await client.call_tool(name, args)
                 assert not response.isError and field in response.structuredContent
@@ -68,7 +96,7 @@ def test_stdio_round_trip():
                 "search_photos", {"filters": {"reference": page["items"][0]["id"]}}
             )
             assert similar.structuredContent["count"] == 5
-            denied = await client.call_tool("get_preview", {"sheet": "expired", "number": 1})
+            denied = await client.call_tool("asset_preview", {"sheet": "expired", "number": 1})
             assert denied.isError
             marker = "invalid-private-value"
             invalid = await client.call_tool("search_photos", {"filters": {"people": [marker]}})

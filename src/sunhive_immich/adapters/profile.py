@@ -23,6 +23,7 @@ class Profile(BaseModel):
     port: StrictInt | None = None
     ca_file: Path | None = None
     allow_admin: StrictBool = False
+    allowed_tools: frozenset[str] | None = None
     owner: UUID
     key_file: Path
     photos: Photos | None = None

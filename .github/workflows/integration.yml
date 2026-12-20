@@ -38,7 +38,7 @@ jobs:
       - name: Verify independent MCP Inspector interoperability
         run: |
           npx --yes --package=node@24.22.1 --package=@modelcontextprotocol/inspector@2.20.0 mcp-inspector --cli "$PWD/.venv/bin/sunhive-immich-mcp" --method tools/list > "$RUNNER_TEMP/tools.json"
-          grep -q get_contact_sheet "$RUNNER_TEMP/tools.json"
+          grep -q asset_contact_sheet "$RUNNER_TEMP/tools.json"
           npx --yes --package=node@24.22.1 --package=@modelcontextprotocol/inspector@2.20.0 mcp-inspector --cli "$PWD/.venv/bin/sunhive-immich-mcp" --method tools/call --tool-name search_photos --tool-arg text=sunset > "$RUNNER_TEMP/result.json"
           grep -q sheet "$RUNNER_TEMP/result.json"
   smoke:

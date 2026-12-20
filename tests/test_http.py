@@ -89,9 +89,9 @@ def test_http_session_isolation_and_authentication():
                 assert first != second
                 result = await call(first, 2, "search_photos", {"text": "sunset"})
                 args = {"sheet": result["structuredContent"]["sheet"], "number": 1}
-                denied = await call(second, 2, "get_preview", args)
+                denied = await call(second, 2, "asset_preview", args)
                 assert denied["isError"] and args["sheet"] not in str(denied)
-                allowed = await call(first, 3, "get_preview", args)
+                allowed = await call(first, 3, "asset_preview", args)
                 assert allowed["content"][0]["type"] == "image"
 
     asyncio.run(scenario())

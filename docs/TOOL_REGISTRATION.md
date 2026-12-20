@@ -1,8 +1,18 @@
 # Permission-aware tool registration plan
 
+## Using the read-only registry
+
+Start stdio with `--profile capabilities --photos` and the pilot's private TOML configuration. The same reviewed photo IDs, album, expected owner, admin opt-in and isolated renderer remain mandatory. Without `--photos` the session only verifies identity. The strict `pilot` profile still requires its exact four permissions for media access.
+
+Optionally restrict discovery further with a top-level `allowed_tools = ["search_photos", "search_count"]` before any TOML tables. Omit it to consider all implemented reads. A tool requiring a sheet also needs search enabled. An empty list leaves only `auth_capabilities`, which reports effective limits and reasons for unavailable tools without exposing identity or key details. Use the identity profile for raw permission names.
+
+The server checks access at startup, on discovery, before each tool call and before releasing library results. An unverified owner, unsupported version, all-access key, missing user.read or disallowed administrator leaves only diagnostics. Unrecognized or additional scopes grant no extra operations. Changes to access invalidate session selections. Discovery changes trigger a list-changed notification on the next check. Reconnect clients that cache discovery. The server does not poll in the background.
+
+The following design includes future write controls. The capability profile enables no mutations or original downloads.
+
 ## M10a — Discover and explain
 
-Preserve the synthetic demo and the explicit identity-only profile. Keep `whoami` and `verify_identity` available in the latter. Add a separate opt-in capability profile. The strict four-permission pilot remains the default for existing read installations.
+Preserve the synthetic demo and the explicit identity-only profile. Keep `auth_whoami` and `auth_verify_identity` available in the latter. Add a separate opt-in capability profile. The strict four-permission pilot remains the default for existing read installations.
 
 Create a single typed registry in the application layer. Each entry declares its tool name, required operations, read or write effect, feature dependencies, resource limits and approval rule. A v4 adapter translates Immich permissions into those operations. The domain evaluates policy with no SDK imports. The MCP adapter uses the decision to register handlers and explain omissions.
 

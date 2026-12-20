@@ -84,22 +84,22 @@ def test_identity_only_stdio_role_and_account(monkeypatch, tmp_path, setting, al
         nonlocal user, admin
         async with create_connected_server_and_client_session(self) as session:
             assert {t.name for t in (await session.list_tools()).tools} == {
-                "verify_identity",
-                "whoami",
+                "auth_verify_identity",
+                "auth_whoami",
             }
-            report = (await session.call_tool("whoami", {})).structuredContent
+            report = (await session.call_tool("auth_whoami", {})).structuredContent
             assert report["pilot_eligible"] is allowed
             assert report["administrator"] and report["expected_account"]
-            first = await session.call_tool("verify_identity", {})
+            first = await session.call_tool("auth_verify_identity", {})
             assert first.isError is (not allowed)
             if allowed:
                 assert first.structuredContent["administrator"] is True
                 assert first.structuredContent["media_access"] is False
             user = UUID(int=7)
-            assert (await session.call_tool("verify_identity", {})).isError
+            assert (await session.call_tool("auth_verify_identity", {})).isError
             user = OWNER
             admin = False
-            verified = await session.call_tool("verify_identity", {})
+            verified = await session.call_tool("auth_verify_identity", {})
             assert not verified.isError
             assert verified.structuredContent["administrator"] is False
             assert "synthetic-token" not in str(verified)
@@ -157,9 +157,9 @@ def test_whoami_reports_scope_changes_without_granting_access():
                 await library.principal()
                 return {"verified": True}
 
-            app = identity_server(verify, lambda: library.whoami(OWNER))
+            app = identity_server(verify, lambda: library.auth_whoami(OWNER))
             async with create_connected_server_and_client_session(app) as session:
-                reply = await session.call_tool("whoami", {})
+                reply = await session.call_tool("auth_whoami", {})
                 for value in (
                     "private-label",
                     "synthetic-token",
@@ -171,20 +171,22 @@ def test_whoami_reports_scope_changes_without_granting_access():
                 assert report["permissions"] == sorted(scopes)
                 assert report["extra_permissions"] == ["asset.delete", "asset.download"]
                 assert not report["pilot_eligible"] and not report["media_access"]
-                assert (await session.call_tool("verify_identity", {})).isError
+                assert (await session.call_tool("auth_verify_identity", {})).isError
                 scopes[:] = ["asset.view"]
-                report = (await session.call_tool("whoami", {})).structuredContent
+                report = (await session.call_tool("auth_whoami", {})).structuredContent
                 assert report["missing_permissions"] == sorted(PILOT - {"asset.view"})
                 assert report["administrator"] is None and report["expected_account"] is None
                 assert user_calls == 1
                 scopes[:] = ["all"]
-                report = (await session.call_tool("whoami", {})).structuredContent
+                report = (await session.call_tool("auth_whoami", {})).structuredContent
                 assert report["all_permissions"] and not report["missing_permissions"]
                 assert not report["pilot_eligible"]
                 scopes[:] = list(PILOT)
-                assert not (await library.whoami(UUID(int=7)))["pilot_eligible"]
-                assert (await session.call_tool("whoami", {})).structuredContent["pilot_eligible"]
+                assert not (await library.auth_whoami(UUID(int=7)))["pilot_eligible"]
+                assert (await session.call_tool("auth_whoami", {})).structuredContent[
+                    "pilot_eligible"
+                ]
                 scopes[:] = ["synthetic-token"]
-                assert (await session.call_tool("whoami", {})).isError
+                assert (await session.call_tool("auth_whoami", {})).isError
 
     asyncio.run(scenario())
