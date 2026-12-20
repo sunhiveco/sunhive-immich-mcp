@@ -1,10 +1,20 @@
 name: Disposable Immich
-on: [pull_request, workflow_dispatch]
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      focus:
+        description: One integration check on the combined development branch
+        type: choice
+        required: true
+        options: [packaged, inspector, offline, ml]
 permissions:
   contents: read
 jobs:
   packaged:
-    runs-on: ubuntu-latest
+    if: github.event_name == 'release' || inputs.focus == 'packaged'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -22,7 +32,8 @@ jobs:
       - name: Exercise generated selections in a graphical test client
         run: xvfb-run -a -s "-screen 0 1280x1024x24" uv run --frozen python tests/integration/desktop.py
   inspector:
-    runs-on: ubuntu-latest
+    if: github.event_name == 'release' || inputs.focus == 'inspector'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -38,15 +49,16 @@ jobs:
       - name: Verify independent MCP Inspector interoperability
         run: |
           npx --yes --package=node@24.22.1 --package=@modelcontextprotocol/inspector@2.20.0 mcp-inspector --cli "$PWD/.venv/bin/sunhive-immich-mcp" --method tools/list > "$RUNNER_TEMP/tools.json"
-          grep -q get_contact_sheet "$RUNNER_TEMP/tools.json"
+          grep -q asset_contact_sheet "$RUNNER_TEMP/tools.json"
           npx --yes --package=node@24.22.1 --package=@modelcontextprotocol/inspector@2.20.0 mcp-inspector --cli "$PWD/.venv/bin/sunhive-immich-mcp" --method tools/call --tool-name search_photos --tool-arg text=sunset > "$RUNNER_TEMP/result.json"
           grep -q sheet "$RUNNER_TEMP/result.json"
   smoke:
+    if: github.event_name == 'release' || inputs.focus == 'offline' || inputs.focus == 'ml'
     strategy:
       fail-fast: false
       matrix:
-        mode: [offline, ml]
-    runs-on: ubuntu-latest
+        mode: ${{ fromJSON(github.event_name == 'release' && '["offline","ml"]' || inputs.focus == 'ml' && '["ml"]' || '["offline"]') }}
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 18
     env:
       COMPOSE_FILE: tests/integration/compose.yml

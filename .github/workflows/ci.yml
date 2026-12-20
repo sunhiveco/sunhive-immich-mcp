@@ -1,15 +1,24 @@
 name: CI
-on: [push, pull_request]
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      focus:
+        description: Focus for the combined development branch
+        type: choice
+        required: true
+        options: [access, operations, processing, discovery, transport]
 permissions:
   contents: read
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.12", "3.13"]
+        python: ${{ fromJSON(github.event_name == 'release' && '["3.12","3.13"]' || '["3.13"]') }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -22,5 +31,22 @@ jobs:
       - run: uv run --frozen ruff check src tests
       - run: uv run --frozen ruff format --check src tests
       - run: uv run --frozen mypy src
-      - run: uv run --frozen pytest -q
-      - run: uv build --no-sources
+      - name: Check boundaries and selected behavior
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          FOCUS: ${{ inputs.focus }}
+        run: |
+          case "$FOCUS" in
+            access) set -- tests/test_{pilot,policy,registry,restricted}.py ;;
+            operations) set -- tests/test_operations.py ;;
+            processing) set -- tests/test_{processing,render,stdio}.py ;;
+            discovery) set -- tests/test_{demo,discovery,read_contract}.py ;;
+            transport) set -- tests/test_{http,stdio}.py ;;
+            *) exit 2 ;;
+          esac
+          uv run --frozen pytest -q tests/test_architecture.py "$@"
+      - name: Release tests and distribution
+        if: github.event_name == 'release'
+        run: |
+          uv run --frozen pytest -q
+          uv build --no-sources

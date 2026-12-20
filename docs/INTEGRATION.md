@@ -1,6 +1,6 @@
 # Disposable v4 integration
 
-The Disposable Immich pull request workflow runs on a fresh GitHub-hosted Linux VM. A maintainer can also dispatch it manually after merge. No repository secrets or external Immich host are needed. Never run this fixture against a persistent installation.
+The Disposable Immich workflow uses Blacksmith only. Dispatch one focused check on a combined branch or run all jobs on release publication. See [verification](TESTING.md). No repository secrets or external Immich host are needed. Never run this fixture against a persistent installation.
 
 The fixture follows the [v4.0.0 release Compose file](https://github.com/immich-app/immich/blob/v4.0.0/docker/docker-compose.yml) with the upstream PostgreSQL 19 VectorChord and Valkey 9 image digests. Media, cache and database use disposable Docker volumes. Only the API binds to an ephemeral IPv4 loopback port. The offline job disables machine learning. The ML job adds the official CPU service through ml.yml. See [M9 validation](M9.md). The offline smoke test covers metadata and rendered images. It cannot establish semantic ranking or OCR quality.
 

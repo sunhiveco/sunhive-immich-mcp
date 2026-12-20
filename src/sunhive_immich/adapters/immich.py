@@ -10,10 +10,17 @@ import httpx
 from pydantic import AwareDatetime, BaseModel, Field, StrictBool, TypeAdapter, ValidationError
 
 from sunhive_immich.adapters.v4_search import request
+from sunhive_immich.domain.access import Access, Read
 from sunhive_immich.domain.photos import Asset, Label, Page, Query, Unavailable
 
 T = TypeVar("T")
-PILOT = frozenset({"asset.read", "asset.view", "user.read", "album.read"})
+READ_OPERATIONS = {
+    "user.read": Read.ACCOUNT,
+    "asset.read": Read.ASSET,
+    "album.read": Read.ALBUM,
+    "asset.view": Read.IMAGE,
+}
+PILOT = frozenset(READ_OPERATIONS)
 
 
 class _Identity(BaseModel):
@@ -118,6 +125,7 @@ class _Version(BaseModel):
 
 
 class _Permissions(BaseModel):
+    id: UUID | None = None
     permissions: list[
         Annotated[
             str,
@@ -197,7 +205,25 @@ class Immich:
             raise Unavailable
         return user.id, user.isAdmin
 
-    async def whoami(self, expected_owner: UUID) -> dict[str, object]:
+    async def access(self) -> Access:
+        """Map only known v4 read scopes. Never infer access from account role."""
+        await self.check()
+        key = await self._get("api-keys/me", _Permissions)
+        grants = frozenset(key.permissions)
+        if key.id is None or not key.id.int or "all" in grants or "user.read" not in grants:
+            raise Unavailable
+        user = await self._get("users/me", _User)
+        if user.isAdmin and not self._allow_admin:
+            raise Unavailable
+        return Access(
+            user.id,
+            user.isAdmin,
+            frozenset(op for grant, op in READ_OPERATIONS.items() if grant in grants),
+            await self.features(),
+            (key.id, grants, str(key.updatedAt)),
+        )
+
+    async def auth_whoami(self, expected_owner: UUID) -> dict[str, object]:
         """Inspect scope without granting or caching authorization."""
         await self.check()
         key = await self._get("api-keys/me", _Permissions)

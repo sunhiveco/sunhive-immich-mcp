@@ -15,6 +15,8 @@ from sunhive_immich.adapters.profile import Profile
 from sunhive_immich.adapters.render import ContainerRenderer, Renderer
 from sunhive_immich.adapters.restricted import https_client, restricted_client
 from sunhive_immich.application.browse import Browse
+from sunhive_immich.application.processing import Processor
+from sunhive_immich.application.registry import Registry
 from sunhive_immich.domain.photos import Scope, Unavailable
 
 
@@ -31,8 +33,10 @@ async def verify_pilot_identity(
             raise Unavailable
 
 
-async def pilot(config: Path, *, photos: bool = False) -> None:
+async def pilot(config: Path, *, photos: bool = False, capabilities: bool = False) -> None:
     profile = Profile.parse(read_private(config))
+    if profile.allowed_tools is not None and not capabilities:
+        raise Unavailable
     policy = profile.photos if photos else None
     if photos and policy is None:
         raise Unavailable
@@ -66,7 +70,20 @@ async def pilot(config: Path, *, photos: bool = False) -> None:
                     "media_access": False,
                 }
 
-            await identity_server(verify, lambda: library.whoami(profile.owner)).run_stdio_async()
+            await identity_server(
+                verify, lambda: library.auth_whoami(profile.owner)
+            ).run_stdio_async()
+            return
+        if capabilities:
+            scope = Browse.restricted_scope(
+                profile.owner,
+                policy.album,
+                approved=policy.approved,
+                excluded=policy.excluded_albums,
+            )
+            registry = Registry(library.access, profile.owner, profile.allowed_tools)
+            browse = Browse(library, ContainerRenderer(policy.renderer_image), scope)
+            await server(browse, registry=registry).run_stdio_async()
             return
         await library.check()
         browse = await Browse.pilot(
@@ -89,7 +106,11 @@ async def run(http: bool = False) -> None:
     ) as client:
         library = Immich(client)
         await library.check()
-        app = server(Browse(library, Renderer(), Scope(await library.principal())))
+        renderer = Renderer()
+        app = server(
+            Browse(library, renderer, Scope(await library.principal())),
+            processor=None if http else Processor(renderer),
+        )
         if http:
             await run_http(app)
         else:
@@ -102,7 +123,9 @@ def main() -> None:
         "--http", action="store_true", help="Serve synthetic data on authenticated loopback HTTP"
     )
     parser.add_argument(
-        "--profile", choices=["pilot"], help="Use the restricted local stdio profile"
+        "--profile",
+        choices=["pilot", "capabilities"],
+        help="Use the restricted local stdio profile",
     )
     parser.add_argument("--config", type=Path, help="Absolute private pilot TOML path")
     parser.add_argument(
@@ -114,7 +137,9 @@ def main() -> None:
             parser.error("The pilot supports stdio only")
         path = args.config or Path.home() / ".config" / "sunhive-immich-mcp" / "config.toml"
         try:
-            asyncio.run(pilot(path, photos=args.photos))
+            asyncio.run(
+                pilot(path, photos=args.photos, capabilities=args.profile == "capabilities")
+            )
         except (Unavailable, OSError, ValueError, httpx.HTTPError):
             print(
                 "Pilot unavailable. Check local policy, TLS and account permissions.",

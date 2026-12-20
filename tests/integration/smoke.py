@@ -16,7 +16,9 @@ from tunnel import fixture_tunnel, pilot_session
 from sunhive_immich.adapters.immich import Immich
 from sunhive_immich.adapters.render import ContainerRenderer
 from sunhive_immich.application.browse import Browse
+from sunhive_immich.application.processing import Processor
 from sunhive_immich.domain.photos import Query, Unavailable
+from sunhive_immich.domain.processing import EditRecipe
 
 
 def fixture_url():
@@ -337,6 +339,11 @@ async def main():
             with Image.open(io.BytesIO(picture)) as decoded:
                 assert not decoded.getexif()
                 decoded.verify()
+        processor = Processor(ContainerRenderer(image_id))
+        assert await processor.health()
+        changed = await processor.preview(picture, EditRecipe(max_edge=160, saturation=0))
+        with Image.open(io.BytesIO(changed)) as edited:
+            assert max(edited.size) == 160 and not edited.getexif()
         with profile.open("a") as config:
             config.write(
                 f'[photos]\nalbum="{pilot}"\napproved=["{mine}"]\nrenderer_image="{image_id}"\n'
@@ -348,7 +355,7 @@ async def main():
             result = page_result.structuredContent
             assert [row["id"] for row in result["items"]] == [mine]
             preview = await session.call_tool(
-                "get_preview", {"sheet": result["sheet"], "number": 1}
+                "asset_preview", {"sheet": result["sheet"], "number": 1}
             )
             assert not preview.isError
             with Image.open(

@@ -36,7 +36,7 @@ async def main(window):
         ).structuredContent
         assert page["count"] == 3
         sheet = page["sheet"]
-        photo = await picture(client, "get_contact_sheet", sheet=sheet)
+        photo = await picture(client, "asset_contact_sheet", sheet=sheet)
         assert photo.size == (720, 204)
         grid = tk.Canvas(window, width=720, height=204, highlightthickness=0)
         grid.pack()
@@ -49,7 +49,7 @@ async def main(window):
         grid.event_generate("<Button-1>", x=360, y=83)
         window.update()
         assert selection == [2]
-        enlarged = await picture(client, "get_preview", sheet=sheet, number=selection[0])
+        enlarged = await picture(client, "asset_preview", sheet=sheet, number=selection[0])
         preview = ImageTk.PhotoImage(enlarged)
         panel = tk.Label(window, image=preview)
         panel.pack()
@@ -68,7 +68,7 @@ async def main(window):
         ClientSession(*streams) as fresh,
     ):
         await fresh.initialize()
-        denied = await fresh.call_tool("get_preview", {"sheet": sheet, "number": 2})
+        denied = await fresh.call_tool("asset_preview", {"sheet": sheet, "number": 2})
         assert denied.isError and sheet not in str(denied)
     print("Desktop image selection and restart isolation passed")
 

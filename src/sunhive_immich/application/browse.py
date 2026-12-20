@@ -38,6 +38,19 @@ class Browse:
         excluded: frozenset[UUID] = frozenset(),
     ) -> "Browse":
         """Scope a separately supplied client to exactly one designated test album."""
+        scope = cls.restricted_scope(expected_owner, album, approved=approved, excluded=excluded)
+        if await library.principal() != expected_owner:
+            raise Unavailable
+        return cls(library, renderer, scope)
+
+    @staticmethod
+    def restricted_scope(
+        expected_owner: UUID,
+        album: UUID,
+        *,
+        approved: frozenset[UUID],
+        excluded: frozenset[UUID] = frozenset(),
+    ) -> Scope:
         if (
             not isinstance(album, UUID)
             or album.int == 0
@@ -45,18 +58,13 @@ class Browse:
             or not isinstance(approved, frozenset)
             or not approved
             or any(not isinstance(value, UUID) or not value.int for value in approved)
-            or await library.principal() != expected_owner
         ):
             raise Unavailable
-        return cls(
-            library,
-            renderer,
-            Scope(
-                expected_owner,
-                allowed_albums=frozenset({album}),
-                excluded_albums=excluded,
-                approved_assets=approved,
-            ),
+        return Scope(
+            expected_owner,
+            allowed_albums=frozenset({album}),
+            excluded_albums=excluded,
+            approved_assets=approved,
         )
 
     async def verify_session(self) -> None:

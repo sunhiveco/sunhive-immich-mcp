@@ -34,7 +34,7 @@ async def main():
         ClientSession(*streams) as client,
     ):
         await client.initialize()
-        assert len((await client.list_tools()).tools) == 9
+        assert len((await client.list_tools()).tools) == 12
         print(f"Startup and tool list {(perf_counter() - started) * 1000:.0f} ms")
         results = {}
         for _ in range(6):
@@ -44,8 +44,8 @@ async def main():
             results.setdefault("search", []).append(perf_counter() - start)
             handle = page.structuredContent["sheet"]
             for tool, args, size in [
-                ("get_contact_sheet", {}, (1200, 408)),
-                ("get_preview", {"number": 2}, (960, 640)),
+                ("asset_contact_sheet", {}, (1200, 408)),
+                ("asset_preview", {"number": 2}, (960, 640)),
             ]:
                 start = perf_counter()
                 response = await client.call_tool(tool, {"sheet": handle, **args})
@@ -57,7 +57,7 @@ async def main():
                     photo.load()
                     assert photo.size == size and not photo.getexif()
         marker = "untrusted-synthetic-handle"
-        denied = await client.call_tool("get_preview", {"sheet": marker, "number": 1})
+        denied = await client.call_tool("asset_preview", {"sheet": marker, "number": 1})
         assert denied.isError and marker not in str(denied)
         for name, samples in results.items():
             print(

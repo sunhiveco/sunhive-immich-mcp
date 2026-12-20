@@ -30,7 +30,9 @@ Ask the client to search for **sunset**, show a contact sheet and enlarge photo 
 
 See [M9 validation](docs/M9.md) for the isolated Docker demo, client setup and authentication plan.
 
-Nine read-only [tools](docs/MCP_TOOLS.md) exercise a subset of the [Immich v4.0.0 contract](https://github.com/immich-app/immich/blob/v4.0.0/open-api/immich-openapi-specs.json). Use stdio or [authenticated loopback HTTP](docs/HTTP.md). Search, count, explore relationships on a selection and compare up to four previews. Hosted CI checks the read adapter against [disposable Immich](docs/INTEGRATION.md). Remote OAuth and writes remain on the [roadmap](docs/ROADMAP.md).
+Synthetic stdio adds three draft tools to preview an edit, list versions and compare results. Try asking for a black-and-white version of photo 02 and compare it with the source. See the [technical specification](docs/TECHNICAL_SPEC.md) and [permission-aware discovery](docs/TOOL_REGISTRATION.md).
+
+Nine shared read-only [tools](docs/MCP_TOOLS.md) exercise a subset of the [Immich v4.0.0 contract](https://github.com/immich-app/immich/blob/v4.0.0/open-api/immich-openapi-specs.json). Use stdio or [authenticated loopback HTTP](docs/HTTP.md). Search, count, explore relationships on a selection and compare up to four previews. Hosted CI checks the read adapter against [disposable Immich](docs/INTEGRATION.md). Remote OAuth and writes remain on the [roadmap](docs/ROADMAP.md).
 
 - [Product requirements](docs/PRODUCT_REQUIREMENTS.md) and [feature inventory](docs/FEATURE_PARITY.md)
 - [Architecture](docs/ARCHITECTURE.md) and [decision records](docs/decisions/0001-boundaries.md)
