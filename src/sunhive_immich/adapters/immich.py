@@ -22,7 +22,6 @@ class _Identity(BaseModel):
 
 class _User(_Identity):
     isAdmin: StrictBool
-    name: str | None = None
 
 
 class _Tag(_Identity):
@@ -175,20 +174,14 @@ class Immich:
         if (await self._get("server/version", _Version)).major != 4:
             raise Unavailable
 
-    async def permissions(self) -> frozenset[str]:
-        return frozenset((await self._get("api-keys/me", _Permissions)).permissions)
-
-    async def account(self) -> tuple[UUID, bool, str | None]:
-        user = await self._get("users/me", _User)
-        return user.id, user.isAdmin, user.name
-
     async def principal(self) -> UUID:
-        if await self.permissions() != PILOT:
+        key = await self._get("api-keys/me", _Permissions)
+        if frozenset(key.permissions) != PILOT:
             raise Unavailable
-        owner, admin, _ = await self.account()
-        if admin:
+        user = await self._get("users/me", _User)
+        if user.isAdmin:
             raise Unavailable
-        return owner
+        return user.id
 
     async def features(self) -> frozenset[str]:
         data = await self._get("server/features", dict[str, StrictBool])

@@ -1,5 +1,7 @@
 # Tool contracts
 
+The [local pilot](PILOT.md) exposes only `verify_identity` by default. It accepts no arguments and checks server compatibility, the expected non-admin account and exact read permissions. Only the demo and explicitly approved photo mode register the tools below.
+
 | Tool | Input | Output |
 |---|---|---|
 | search_photos | Optional text up to 200 characters, favorites and unfiled booleans, limit 1–25 (default 6), optional after handle and filters | sheet, more, count of visible items on this page, items with number, ID, kind and date |

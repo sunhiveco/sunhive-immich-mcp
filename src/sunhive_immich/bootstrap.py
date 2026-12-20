@@ -33,9 +33,10 @@ async def verify_pilot_identity(
 
 async def pilot(config: Path, *, photos: bool = False) -> None:
     profile = Profile.parse(read_private(config))
-    token = read_secret(profile.key_file)
-    if photos and profile.photos is None:
+    policy = profile.photos if photos else None
+    if photos and policy is None:
         raise Unavailable
+    token = read_secret(profile.key_file)
     if profile.host is not None:
         client = https_client(profile.host, token, identity_only=not photos)
     else:
@@ -44,7 +45,7 @@ async def pilot(config: Path, *, photos: bool = False) -> None:
         client = restricted_client(profile.port, profile.ca_file, token, identity_only=not photos)
     async with client:
         library = Immich(client)
-        if not photos:
+        if policy is None:
 
             async def verify() -> dict[str, object]:
                 await library.check()
@@ -60,9 +61,6 @@ async def pilot(config: Path, *, photos: bool = False) -> None:
 
             await identity_server(verify).run_stdio_async()
             return
-        policy = profile.photos
-        if policy is None:
-            raise Unavailable
         await library.check()
         browse = await Browse.pilot(
             library,
@@ -92,7 +90,7 @@ async def run(http: bool = False) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument(
         "--http", action="store_true", help="Serve synthetic data on authenticated loopback HTTP"
     )
