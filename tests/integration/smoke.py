@@ -79,7 +79,10 @@ async def main():
         secret = create(
             reader,
             "api-keys",
-            json={"name": "demo", "permissions": ["asset.read", "asset.view"]},
+            json={
+                "name": "demo",
+                "permissions": ["asset.read", "asset.view", "user.read", "album.read"],
+            },
         )["secret"]
 
     async with httpx.AsyncClient(
@@ -87,6 +90,9 @@ async def main():
     ) as client:
         api = Immich(client)
         await api.check()
+        assert await api.principal() == UUID(user["id"])
+        assert await api.albums(UUID(mine)) == ()
+        await api.features()
         assert (await client.get(f"assets/{private}")).status_code in {400, 403, 404}
         assert (await client.patch(f"assets/{mine}", json={"isFavorite": True})).status_code in {
             401,
