@@ -50,10 +50,17 @@ class Scope:
     allowed_albums: frozenset[UUID] = frozenset()
     excluded_albums: frozenset[UUID] = frozenset()
 
+    approved_assets: frozenset[UUID] | None = None
+
+    def accepts_id(self, asset_id: UUID) -> bool:
+        return asset_id not in self.excluded and (
+            self.approved_assets is None or asset_id in self.approved_assets
+        )
+
     def candidate(self, item: Asset) -> bool:
         return (
             item.owner == self.owner
-            and item.id not in self.excluded
+            and self.accepts_id(item.id)
             and item.kind in {"IMAGE", "VIDEO"}
             and item.visibility == "timeline"
             and not (item.archived or item.trashed or item.offline)

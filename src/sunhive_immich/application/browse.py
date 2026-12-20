@@ -33,6 +33,8 @@ class Browse:
         renderer: Renderer,
         expected_owner: UUID,
         album: UUID,
+        *,
+        approved: frozenset[UUID],
         excluded: frozenset[UUID] = frozenset(),
     ) -> "Browse":
         """Scope a separately supplied client to exactly one designated test album."""
@@ -40,14 +42,29 @@ class Browse:
             not isinstance(album, UUID)
             or album.int == 0
             or album in excluded
+            or not isinstance(approved, frozenset)
+            or not approved
+            or any(not isinstance(value, UUID) or not value.int for value in approved)
             or await library.principal() != expected_owner
         ):
             raise Unavailable
         return cls(
             library,
             renderer,
-            Scope(expected_owner, allowed_albums=frozenset({album}), excluded_albums=excluded),
+            Scope(
+                expected_owner,
+                allowed_albums=frozenset({album}),
+                excluded_albums=excluded,
+                approved_assets=approved,
+            ),
         )
+
+    async def verify_session(self) -> None:
+        if (
+            self.scope.approved_assets is not None
+            and await self.library.principal() != self.scope.owner
+        ):
+            raise Unavailable
 
     def dimensions(self, data: bytes) -> tuple[int, int]:
         return self.renderer.dimensions(data)
@@ -63,6 +80,8 @@ class Browse:
         return page
 
     async def _authorized(self, asset_id: UUID) -> Asset | None:
+        if not self.scope.accepts_id(asset_id):
+            return None
         asset = await self.library.lookup(asset_id)
         if asset.id != asset_id or not self.scope.candidate(asset):
             return None

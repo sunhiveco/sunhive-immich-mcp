@@ -1,0 +1,10 @@
+**
+!Dockerfile
+!pyproject.toml
+!uv.lock
+!README.md
+!src/
+!src/sunhive_immich/
+!src/sunhive_immich/**/*.py
+**/*.key
+**/.env*

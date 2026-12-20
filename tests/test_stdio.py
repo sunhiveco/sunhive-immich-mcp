@@ -70,5 +70,10 @@ def test_stdio_round_trip():
             assert similar.structuredContent["count"] == 5
             denied = await client.call_tool("get_preview", {"sheet": "expired", "number": 1})
             assert denied.isError
+            marker = "invalid-private-value"
+            invalid = await client.call_tool("search_photos", {"filters": {"people": [marker]}})
+            assert invalid.isError and marker not in str(invalid)
+            unknown = await client.call_tool(marker, {})
+            assert unknown.isError and marker not in str(unknown)
 
     asyncio.run(flow())

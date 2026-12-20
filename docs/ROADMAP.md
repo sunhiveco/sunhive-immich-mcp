@@ -1,6 +1,6 @@
 # Engineering roadmap
 
-Targets describe planned releases. No release has shipped. M0 and M1 form the merged baseline. M2–M8 have a combined read-only implementation under review. The CLI serves generated scenes only.
+Targets describe planned releases. No release has shipped. M0 and M1 form the merged baseline. M2–M8 have a merged read-only baseline. [M9 validation](M9.md) uses disposable fixtures. The CLI serves generated scenes only.
 
 M2–M4 include the v4 adapter, two MCP transports and a disposable integration test. M5 checks identity, visibility and album overlap. M6–M7 cover typed searches, bounded counts and sheet-level discovery. M8 provides previews, thumbnails and contact sheets.
 
