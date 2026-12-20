@@ -11,6 +11,7 @@ from uuid import UUID
 
 import httpx
 from PIL import Image, ImageDraw, ImageFont
+from runner import require_blacksmith
 from tunnel import fixture_tunnel, pilot_session
 
 from sunhive_immich.adapters.disposable_transfer import generated_roundtrip
@@ -23,10 +24,9 @@ from sunhive_immich.domain.processing import EditRecipe
 
 
 def fixture_url():
-    if os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
-        raise RuntimeError("The disposable integration test requires a GitHub-hosted runner")
+    require_blacksmith()
     address = subprocess.check_output(
-        ["docker", "compose", "port", "server", "2283"], text=True
+        ["/usr/bin/docker", "compose", "port", "server", "2283"], text=True
     ).strip()
     if not re.fullmatch(r"127\.0\.0\.1:[0-9]{1,5}", address):
         raise RuntimeError("Unexpected fixture binding")
@@ -245,7 +245,7 @@ async def main():
             photo.verify()
 
     image_id = subprocess.check_output(
-        ["docker", "image", "inspect", "sunhive-m9:ci", "--format", "{{.Id}}"], text=True
+        ["/usr/bin/docker", "image", "inspect", "sunhive-m9:ci", "--format", "{{.Id}}"], text=True
     ).strip()
     async with fixture_tunnel(url, admin_secret, UUID(owner_id), admin=True):
         print("Administrator stdio opt-in and default denial passed")

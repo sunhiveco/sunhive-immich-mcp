@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 from uuid import UUID
 
+from sunhive_immich.domain.limits import PREVIEW_BYTES
 from sunhive_immich.domain.operations import Actor
 from sunhive_immich.domain.photos import Unavailable
 
@@ -33,7 +34,7 @@ class EnhancementPlan:
     prompt: str = field(repr=False)
     expires: float
     seconds: int = 30
-    max_bytes: int = 1_500_000
+    max_bytes: int = PREVIEW_BYTES
 
 
 @dataclass(frozen=True, slots=True)

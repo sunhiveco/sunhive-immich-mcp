@@ -1,7 +1,6 @@
 """Disposable TLS tunnel. Both ends are fixed to IPv4 loopback on a hosted runner."""
 
 import asyncio
-import os
 import ssl
 import subprocess
 import sys
@@ -14,6 +13,7 @@ from uuid import UUID
 import httpx
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from runner import require_blacksmith
 
 from sunhive_immich.adapters.credentials import read_secret
 from sunhive_immich.adapters.restricted import restricted_client
@@ -26,7 +26,7 @@ def certificate(root, name):
     key = root / (name + ".key")
     subprocess.run(
         [
-            "openssl",
+            "/usr/bin/openssl",
             "req",
             "-x509",
             "-newkey",
@@ -62,7 +62,7 @@ async def relay(reader, writer):
 async def fixture_tunnel(url, secret, expected_owner, *, admin=False):
     host = urlsplit(url)
     assert host.hostname == "127.0.0.1" and host.port
-    assert os.getenv("RUNNER_ENVIRONMENT") == "github-hosted"
+    require_blacksmith()
 
     async def proxy(reader, writer):
         upstream, sink = await asyncio.open_connection("127.0.0.1", host.port)

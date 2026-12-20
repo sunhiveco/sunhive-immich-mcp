@@ -1,11 +1,13 @@
 import argparse
 import asyncio
 import sys
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 from uuid import UUID, uuid4
 
 import httpx
+from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
 
 from sunhive_immich.adapters.archive import LocalArchive
 from sunhive_immich.adapters.credentials import read_private, read_secret
@@ -13,16 +15,21 @@ from sunhive_immich.adapters.curation import register_curation
 from sunhive_immich.adapters.demo import Demo
 from sunhive_immich.adapters.http_server import run_http
 from sunhive_immich.adapters.immich import Immich
-from sunhive_immich.adapters.mcp_server import identity_server, server
+from sunhive_immich.adapters.mcp_server import Bounded, identity_server, server
 from sunhive_immich.adapters.organization import TerminalReviewer, register_organization
+from sunhive_immich.adapters.organization_store import GeneratedStore
 from sunhive_immich.adapters.profile import Profile
 from sunhive_immich.adapters.render import ContainerRenderer, Renderer
 from sunhive_immich.adapters.restricted import https_client, restricted_client, validate_host
 from sunhive_immich.adapters.workbench import register_workbench
 from sunhive_immich.application.browse import Browse
+from sunhive_immich.application.operations import Operations
+from sunhive_immich.application.organization import Organization
 from sunhive_immich.application.processing import Processor
 from sunhive_immich.application.registry import NAMES, Registry
 from sunhive_immich.application.transfers import Transfers
+from sunhive_immich.application.versions import Versions
+from sunhive_immich.application.workbench import Workbench
 from sunhive_immich.domain.operations import Actor
 from sunhive_immich.domain.photos import Scope, Unavailable
 
@@ -150,15 +157,29 @@ async def pilot(config: Path, *, photos: bool = False, capabilities: bool = Fals
         await server(browse).run_stdio_async()
 
 
-def workbench_server(demo: Demo, browse: Browse, renderer: Renderer, archive: LocalArchive) -> Any:
+def workbench_server(
+    demo: Demo, browse: Browse, renderer: Renderer, archive: LocalArchive
+) -> FastMCP:
     reviewer = TerminalReviewer()
     actor = Actor(browse.scope.owner, uuid4())
     transfers = Transfers()
 
-    def bind(app: Any, current: Any, bounded: Any, read: Any, drafts: Any) -> None:
+    store = GeneratedStore(demo.rows, actor)
+    organization = Organization(store)
+    operations = Operations(actor, store, reviewer)
+
+    def bind(
+        app: FastMCP,
+        current: Callable[[], Browse],
+        bounded: Bounded,
+        read: ToolAnnotations,
+        drafts: Callable[[], Versions],
+    ) -> None:
         register_curation(app, current, bounded, read)
-        register_organization(app, demo.rows, actor.owner, reviewer)
-        register_workbench(app, current, bounded, read, drafts, archive, reviewer, actor, transfers)
+        register_organization(app, organization, operations, store.view)
+        register_workbench(
+            app, read, Workbench(current, drafts, archive, reviewer, actor, transfers, bounded)
+        )
 
     return server(browse, processor=Processor(renderer), extensions=bind)
 

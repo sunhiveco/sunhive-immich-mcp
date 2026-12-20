@@ -6,7 +6,30 @@ from secrets import token_urlsafe
 from time import monotonic
 
 from sunhive_immich.domain.archive import digest
+from sunhive_immich.domain.limits import CHUNK_BYTES, PREVIEW_BYTES
 from sunhive_immich.domain.photos import Unavailable
+
+
+@dataclass(frozen=True, slots=True)
+class Chunk:
+    sha256: str
+    size: int
+    data: bytes = field(repr=False)
+    next_offset: int | None
+
+
+def chunk(data: bytes, offset: int) -> Chunk:
+    if not 0 <= offset < len(data):
+        raise Unavailable
+    end = min(offset + CHUNK_BYTES, len(data))
+    return Chunk(digest(data), len(data), data[offset:end], end if end < len(data) else None)
+
+
+@dataclass(frozen=True, slots=True)
+class TransferStatus:
+    received: int
+    expected: int
+    sha256: str
 
 
 @dataclass
@@ -29,7 +52,7 @@ class Transfers:
     def begin(self, size: int, checksum: str) -> str:
         self._purge()
         if (
-            not 1 <= size <= 1_500_000
+            not 1 <= size <= PREVIEW_BYTES
             or len(checksum) != 64
             or any(x not in "0123456789abcdef" for x in checksum)
         ):
@@ -49,15 +72,15 @@ class Transfers:
             raise Unavailable
         return self.pending[key]
 
-    def status(self, key: str) -> dict[str, object]:
+    def status(self, key: str) -> TransferStatus:
         item = self._get(key)
-        return {"received": len(item.data), "expected": item.size, "sha256": item.checksum}
+        return TransferStatus(len(item.data), item.size, item.checksum)
 
-    def append(self, key: str, offset: int, payload: bytes) -> dict[str, object]:
+    def append(self, key: str, offset: int, payload: bytes) -> TransferStatus:
         item = self._get(key)
         end = offset + len(payload)
         if (
-            not 0 < len(payload) <= 196608
+            not 0 < len(payload) <= CHUNK_BYTES
             or offset < 0
             or offset > len(item.data)
             or end > item.size
@@ -97,7 +120,7 @@ def gallery(selections: list[tuple[int, bytes]]) -> bytes:
     rows = []
     with ZipFile(output, "w") as bundle:
         for number, picture in selections:
-            if not 1 <= number <= 25 or not 0 < len(picture) <= 1_500_000:
+            if not 1 <= number <= 25 or not 0 < len(picture) <= PREVIEW_BYTES:
                 raise Unavailable
             checksum = digest(picture)
             if checksum not in names:

@@ -10,6 +10,7 @@ from sunhive_immich.adapters.profile import Profile
 from sunhive_immich.adapters.restricted import https_client
 from sunhive_immich.domain.photos import Unavailable
 
+FIXTURE_VALUE = "synthetic-token"
 BASE = f'host="photos.example.invalid"\nowner="{UUID(int=1)}"\nkey_file="/private/key"\n'
 
 
@@ -38,7 +39,7 @@ def test_invalid_profile(extra):
 
 
 @pytest.mark.parametrize(
-    "args", [["--http", "--profile", "pilot"], ["--photos"], ["--config", "/tmp/invalid"]]
+    "args", [["--http", "--profile", "pilot"], ["--photos"], ["--config", "/nonexistent/invalid"]]
 )
 def test_no_accidental_profile(monkeypatch, args):
     monkeypatch.setattr(sys, "argv", ["mcp", *args])
@@ -57,7 +58,7 @@ def test_identity_only_stdio_role_and_account(monkeypatch, tmp_path, setting, al
     root.mkdir(mode=0o700)
     path = root / "config.toml"
     secret = root / "key"
-    secret.write_text("synthetic-token")
+    secret.write_text(FIXTURE_VALUE)
     path.write_text(BASE.replace("/private/key", str(secret)).replace(str(UUID(int=1)), str(OWNER)))
     if setting:
         path.write_text(path.read_text() + f"allow_admin={setting}\n")
@@ -75,7 +76,7 @@ def test_identity_only_stdio_role_and_account(monkeypatch, tmp_path, setting, al
         return demo(request)
 
     def connect(host, token, *, identity_only):
-        assert host == "photos.example.invalid" and token == "synthetic-token" and identity_only
+        assert host == "photos.example.invalid" and token == FIXTURE_VALUE and identity_only
         return httpx.AsyncClient(
             transport=httpx.MockTransport(handle), base_url="https://demo.invalid/api/"
         )
@@ -102,7 +103,7 @@ def test_identity_only_stdio_role_and_account(monkeypatch, tmp_path, setting, al
             verified = await session.call_tool("auth_verify_identity", {})
             assert not verified.isError
             assert verified.structuredContent["administrator"] is False
-            assert "synthetic-token" not in str(verified)
+            assert FIXTURE_VALUE not in str(verified)
             assert calls == ["/api/server/version", "/api/api-keys/me", "/api/users/me"] * 4
 
     monkeypatch.setattr(bootstrap, "https_client", connect)
@@ -137,7 +138,7 @@ def test_whoami_reports_scope_changes_without_granting_access():
         if request.url.path == "/api/api-keys/me":
             return httpx.Response(
                 200,
-                json={"name": "private-label", "secret": "synthetic-token", "permissions": scopes},
+                json={"name": "private-label", "secret": FIXTURE_VALUE, "permissions": scopes},
             )
         if request.url.path == "/api/users/me":
             user_calls += 1
@@ -162,7 +163,7 @@ def test_whoami_reports_scope_changes_without_granting_access():
                 reply = await session.call_tool("auth_whoami", {})
                 for value in (
                     "private-label",
-                    "synthetic-token",
+                    FIXTURE_VALUE,
                     str(OWNER),
                     "private@example.invalid",
                 ):
@@ -186,7 +187,7 @@ def test_whoami_reports_scope_changes_without_granting_access():
                 assert (await session.call_tool("auth_whoami", {})).structuredContent[
                     "pilot_eligible"
                 ]
-                scopes[:] = ["synthetic-token"]
+                scopes[:] = [FIXTURE_VALUE]
                 assert (await session.call_tool("auth_whoami", {})).isError
 
     asyncio.run(scenario())
@@ -214,8 +215,8 @@ def test_offline_profile_review_never_opens_keys(tmp_path):
     [
         ["--profile", "pilot", "--workbench"],
         ["--workbench", "--http"],
-        ["--archive-dir", "/tmp"],
-        ["--check-profiles", "/tmp", "--workbench"],
+        ["--archive-dir", "/nonexistent"],
+        ["--check-profiles", "/nonexistent", "--workbench"],
     ],
 )
 def test_workbench_isolation(monkeypatch, args):

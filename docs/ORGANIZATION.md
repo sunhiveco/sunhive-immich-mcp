@@ -22,3 +22,9 @@ These tools operate only on generated rows in one local stdio session. Restartin
 | delete_album, delete_tag | Supply related_id. Only the relationship is deleted. |
 
 Global changes to a person, album or tag require its related_id and every affected asset ID. This includes hiding and favoriting people. Membership lives on generated rows, so empty collections and standalone people are unsupported. Face regions, sharing, permanent deletion, embedding metadata in original files and reverse geocoding are outside this simulator.
+
+## Ownership and review
+
+The organization domain owns immutable scenes, album, tag and person membership, and edit rules. Select a different album cover before removing the current cover from membership. The application reads through the typed `SceneStore` port and stages only the selected edits. The generated store adapter maps fixture fields, rejects shared or out-of-scope rows including on inspection, and preserves unedited fixture data.
+
+Bootstrap supplies a store, organization use case, operations engine and view to the MCP registration. The engine checks a whole-workspace revision and digest during execution. The store accepts only changes it staged for this session, including the exact inverse for undo. The terminal reviewer checks foreground ownership before and after reading the challenge. Run the demo in a dedicated foreground terminal.

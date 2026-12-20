@@ -151,3 +151,79 @@ def test_integrated_workbench(monkeypatch):
         archive.close()
 
     asyncio.run(flow())
+
+
+def test_archive_refuses_expiry_during_final_source_check():
+    async def scenario():
+        root = uuid4()
+        clock = 0
+        original = digest(b"source")
+        saved = Rendition(root, original, b"candidate", ("{}",))
+        approved = False
+        checks = 0
+
+        async def recheck():
+            nonlocal checks, clock
+            checks += 1
+            if approved:
+                clock += 120
+            return original
+
+        class Reviewer:
+            async def confirm(self, plan):
+                nonlocal approved
+                approved = True
+                return True
+
+        archive = LocalArchive()
+        try:
+            change = ArchiveChange(archive, Actor(OWNER, uuid4()), root, recheck, (saved,))
+            with pytest.raises(Refused):
+                await change.commit(Reviewer(), clock=lambda: clock)
+            assert checks == 2 and approved
+            assert not archive.history(root).entries
+        finally:
+            archive.close()
+
+    asyncio.run(scenario())
+
+
+def test_archive_binds_the_exact_branch_to_review():
+    import json
+    from dataclasses import FrozenInstanceError, replace
+
+    async def scenario():
+        root = uuid4()
+        actor = Actor(OWNER, uuid4())
+        original = digest(b"source")
+        first = Rendition(root, original, b"approved", ("{}",))
+        other = replace(first, content=b"unreviewed")
+        archive = LocalArchive()
+
+        async def recheck():
+            return original
+
+        change = ArchiveChange(archive, actor, root, recheck, (first,))
+        alternate = replace(change, images=(other,))
+        attempts = []
+
+        class Reviewer:
+            async def confirm(self, plan):
+                step = plan.steps[0]
+                entry = json.loads(step.change.arguments)["steps"][0]
+                assert entry["sha256"] == digest(first.content)
+                with pytest.raises(FrozenInstanceError):
+                    change.images = (other,)
+                with pytest.raises(Refused):
+                    await alternate.apply(actor, step)
+                attempts.append(plan.id)
+                return True
+
+        try:
+            result = await change.commit(Reviewer())
+            assert len(attempts) == 1 and len(result.entries) == 1
+            assert archive.image(root, result.entries[0].id) == first.content
+        finally:
+            archive.close()
+
+    asyncio.run(scenario())

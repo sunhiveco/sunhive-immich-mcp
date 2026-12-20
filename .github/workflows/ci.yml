@@ -1,5 +1,8 @@
 name: CI
 on:
+  # A deliberately created verification ref selects one reviewed batch.
+  push:
+    branches: ['checks/workbench/*']
   release:
     types: [published]
   workflow_dispatch:
@@ -9,10 +12,16 @@ on:
         type: choice
         required: true
         options: [workbench, access, operations, processing, discovery, transport]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.focus || github.event_name }}
+  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
   verify:
+    name: Verify selected behavior
+    env:
+      SUNHIVE_DISPOSABLE: blacksmith
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 10
     strategy:
@@ -27,17 +36,20 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python -m pip install uv==0.14.0
-      - run: uv sync --locked --python "${{ matrix.python }}"
+      - name: Install locked packages
+        env:
+          PYTHON_VERSION: ${{ matrix.python }}
+        run: uv sync --locked --python "$PYTHON_VERSION"
       - run: uv run --frozen ruff check src tests
       - run: uv run --frozen ruff format --check src tests
       - run: uv run --frozen mypy src
       - name: Check boundaries and selected behavior
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name != 'release'
         env:
-          FOCUS: ${{ inputs.focus }}
+          FOCUS: ${{ github.event_name == 'push' && 'workbench' || inputs.focus }}
         run: |
           case "$FOCUS" in
-            workbench) set -- tests/test_{workbench,organization,curation,processing,enhancement,disposable_transfer}.py ;;
+            workbench) set -- tests/test_{workbench,organization,archive,operations,processing,curation,enhancement,disposable_transfer,pilot,registry,stdio}.py ;;
             access) set -- tests/test_{pilot,policy,registry,restricted}.py ;;
             operations) set -- tests/test_{operations,organization,workbench}.py ;;
             processing) set -- tests/test_{processing,render,stdio}.py ;;
@@ -46,6 +58,16 @@ jobs:
             *) exit 2 ;;
           esac
           uv run --frozen pytest -q tests/test_architecture.py "$@"
+      - name: Verify packaged workbench and runtime image
+        if: github.event_name != 'workflow_dispatch' || inputs.focus == 'workbench'
+        run: |
+          docker build -t sunhive-m9:ci .
+          uv run --frozen python tests/integration/packaged.py
+          curl --proto '=https' -fsSL --max-time 90 https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz -o "$RUNNER_TEMP/trivy.tar.gz"
+          cd "$RUNNER_TEMP"
+          echo "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  trivy.tar.gz" | sha256sum -c -
+          tar -xzf trivy.tar.gz trivy
+          ./trivy image --image-src docker --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 1 sunhive-m9:ci
       - name: Release tests and distribution
         if: github.event_name == 'release'
         run: |

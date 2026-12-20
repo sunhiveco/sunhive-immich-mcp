@@ -1,6 +1,6 @@
 # M10b change approval contract
 
-The operation engine is an internal library. Its tests use a generated in-memory fixture. No write tool, production backend or human approval UI is registered. Bootstrap must supply both a trusted reviewer and a conditional backend before a write can run.
+The opt-in [generated workbench](WORKBENCH.md) wires a terminal reviewer and a conditional scene store. The same approval engine also gates local version saves and primary selection. The real Immich profiles expose read tools only. They have no write backend.
 
 ## Call sequence
 
@@ -14,4 +14,4 @@ The operation engine is an internal library. Its tests use a generated in-memory
 
 ## Limits
 
-The process retains at most 32 previews and 32 undo records per session. Expiration blocks execution. Private state remains in memory until consumed, invalidated, evicted or the process exits. This is session history only. Durable recovery, cross-process serialization, trusted human review UI and live endpoint-specific preconditions must be implemented and tested before enabling production writes. A client cannot rely on a process restart as evidence that a previous attempt had no effect.
+The process retains at most 32 previews and 32 undo records per session. Expiration blocks execution. Private state remains in memory until consumed, invalidated, evicted or the process exits. This is session history only. Durable recovery, cross-process serialization, a production review interface and live endpoint-specific preconditions must be implemented and tested before enabling production writes. A client cannot rely on a process restart as evidence that a previous attempt had no effect.

@@ -4,6 +4,8 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from uuid import UUID
 
+APPROVAL_SECONDS = 120
+
 
 class Action(StrEnum):
     RENAME_ALBUM = "rename_album"

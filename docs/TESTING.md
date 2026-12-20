@@ -4,9 +4,9 @@ After `uv sync --locked`, use `uv run --frozen pytest -q tests/test_stdio.py` fo
 
 ## Batched checks
 
-Group related PRs on one reviewed integration branch. Record the included PRs and commit. In GitHub Actions choose Run workflow on that branch and select one focus for the changed behavior. Record the result against that commit. Pushes and PR events launch no jobs. Use Blacksmith only. If the app lacks repository access, stop and correct access before retrying. Never fall back to GitHub-hosted compute.
+Group related PRs on one reviewed integration branch. Record the included PRs and commit. In GitHub Actions choose Run workflow on that branch and select one focus for the changed behavior. Record the result against that commit. Development pushes and PR events launch no jobs. When manual dispatch is unavailable, a maintainer can explicitly create a dedicated branch named `checks/workbench/<batch>` at the reviewed commit. Only that branch pattern selects the focused workbench check on push. Do not develop on a check branch or create one for each PR. Use Blacksmith only. If the app lacks repository access, stop and correct access before retrying. Never fall back to GitHub-hosted compute.
 
-- CI runs static checks, dependency boundaries and one Python 3.13 test group (workbench, access, operations, processing, discovery or transport).
+- The workbench focus also builds the runtime image, exercises its installed stdio entry point and scans it for high and critical vulnerabilities and secrets with a checksum-verified Trivy binary. CI runs static checks, dependency boundaries and one Python 3.13 test group (workbench, access, operations, processing, discovery or transport).
 - Disposable Immich runs one of packaged, inspector, offline or ml. Choose the least expensive check covering the affected boundary.
 - Only publishing a GitHub release triggers both complete workflows. This validates the published release and does not block publication. Do not dispatch every focus to simulate a release.
 

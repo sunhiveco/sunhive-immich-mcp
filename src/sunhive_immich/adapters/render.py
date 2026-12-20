@@ -9,7 +9,6 @@ import sys
 from itertools import pairwise, permutations
 from math import ceil, cos, radians, sin, sqrt
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from PIL import (
     Image,
@@ -22,22 +21,23 @@ from PIL import (
     ImageStat,
 )
 
-if TYPE_CHECKING:
-    from sunhive_immich.domain.processing import Composition, EditRecipe
+# A standalone child runs under -I without the checkout on sys.path. Only
+# the package root adjacent to this trusted module may provide its contracts.
+if __name__ == "__main__" and not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-# Header order matches the domain recipe. Rotation uses clockwise quarter turns.
+from sunhive_immich.domain.limits import PREVIEW_BYTES
+from sunhive_immich.domain.photos import Unavailable
+from sunhive_immich.domain.processing import COMPOSITIONS, PRESETS, Composition, EditRecipe
+
+# The wire header carries clockwise quarter turns and a preset index.
 _EDIT = struct.Struct(">HBBBBBbbbBbB4B")
-_PRESETS = ("natural", "vivid", "monochrome", "restore", "warm", "cool")
-_COMPOSE = ("panorama", "collage", "fusion")
-_MAX_OUTPUT = 1_500_000
 _MAX_PROFILE = 512_000
 _BACKGROUND = "#142233"
 
 
 def dimensions(data: bytes) -> tuple[int, int]:
     """Inspect the header of a locally generated JPEG, never upstream bytes."""
-    from sunhive_immich.domain.photos import Unavailable
-
     try:
         with Image.open(io.BytesIO(data), formats=["JPEG"]) as output:
             return output.size
@@ -55,9 +55,7 @@ class Renderer:
         return await self._run("probe", b"") == b"ok"
 
     async def edit(self, jpeg: bytes, recipe: "EditRecipe") -> bytes:
-        from sunhive_immich.domain.photos import Unavailable
-
-        if not 0 < len(jpeg) <= _MAX_OUTPUT:
+        if not 0 < len(jpeg) <= PREVIEW_BYTES:
             raise Unavailable
         header = _EDIT.pack(
             recipe.max_edge,
@@ -65,7 +63,7 @@ class Renderer:
             recipe.contrast,
             recipe.saturation,
             recipe.rotation // 90,
-            _PRESETS.index(recipe.preset),
+            PRESETS.index(recipe.preset),
             recipe.warmth,
             recipe.shadows,
             recipe.highlights,
@@ -78,27 +76,21 @@ class Renderer:
         return await self._jpeg("edit", payload)
 
     async def compose(self, jpegs: list[bytes], mode: "Composition") -> bytes:
-        from sunhive_immich.domain.photos import Unavailable
-
         if (
-            mode not in _COMPOSE
+            mode not in COMPOSITIONS
             or not 2 <= len(jpegs) <= 4
-            or any(not 0 < len(j) <= _MAX_OUTPUT for j in jpegs)
+            or any(not 0 < len(j) <= PREVIEW_BYTES for j in jpegs)
         ):
             raise Unavailable
         return await self._jpeg(mode, b"".join(len(j).to_bytes(4) + j for j in jpegs))
 
     async def _jpeg(self, mode: str, payload: bytes) -> bytes:
-        from sunhive_immich.domain.photos import Unavailable
-
         output = await self._run(mode, payload)
         if not output.startswith(b"\xff\xd8") or not output.endswith(b"\xff\xd9"):
             raise Unavailable
         return output
 
     async def _run(self, mode: str, payload: bytes) -> bytes:
-        from sunhive_immich.domain.photos import Unavailable
-
         try:
             process = await asyncio.create_subprocess_exec(
                 *self._command(mode),
@@ -115,7 +107,7 @@ class Renderer:
                     await process.stdin.drain()
                     process.stdin.close()
                     try:
-                        await process.stdout.readexactly(_MAX_OUTPUT + 1)
+                        await process.stdout.readexactly(PREVIEW_BYTES + 1)
                     except asyncio.IncompleteReadError as end:
                         if await process.wait() != 0 or not end.partial:
                             raise Unavailable from None
@@ -136,8 +128,6 @@ class Renderer:
             raise Unavailable from None
 
     def render(self, frames: list[bytes], *, sheet: bool = False, thumbnail: bool = False) -> bytes:
-        from sunhive_immich.domain.photos import Unavailable
-
         if (sheet and thumbnail) or not 1 <= len(frames) <= (25 if sheet else 1):
             raise Unavailable
         limit = 300_000 if sheet or thumbnail else 4_000_000
@@ -161,7 +151,7 @@ class Renderer:
             raise Unavailable(f"Renderer exit status {exc.returncode}") from None
         except (subprocess.SubprocessError, OSError):
             raise Unavailable("Renderer launch failed") from None
-        if not (0 < len(result.stdout) <= _MAX_OUTPUT):
+        if not (0 < len(result.stdout) <= PREVIEW_BYTES):
             raise Unavailable
         return result.stdout
 
@@ -255,7 +245,7 @@ def _render(frames: list[bytes], sheet: bool, thumbnail: bool) -> bytes:
 def _encode(output: Image.Image) -> bytes:
     buffer = io.BytesIO()
     output.save(buffer, format="JPEG", quality=84)
-    if buffer.tell() > _MAX_OUTPUT:
+    if buffer.tell() > PREVIEW_BYTES:
         raise ValueError
     return buffer.getvalue()
 
@@ -279,18 +269,27 @@ def _edit(header: bytes, frame: bytes) -> bytes:
         x2,
         y2,
     ) = _EDIT.unpack(header)
-    if (
-        preset >= len(_PRESETS)
-        or max(abs(warmth), abs(shadows), abs(highlights)) > 100
-        or sharpness > 200
-        or abs(straighten) > 15
-        or mirror > 1
-        or not x1 < x2 <= 100
-        or not y1 < y2 <= 100
-    ):
+    if preset >= len(PRESETS) or mirror > 1:
         raise ValueError
-    if not (32 <= edge <= 1024 and max(brightness, contrast, saturation) <= 200 and turns <= 3):
-        raise ValueError
+    # The worker validates the decoded request independently using the domain rule.
+    try:
+        EditRecipe(
+            edge,
+            brightness,
+            contrast,
+            saturation,
+            turns * 90,
+            PRESETS[preset],
+            warmth,
+            shadows,
+            highlights,
+            sharpness,
+            straighten,
+            bool(mirror),
+            (x1, y1, x2, y2),
+        )
+    except Unavailable:
+        raise ValueError from None
     if not frame.startswith(b"\xff\xd8"):
         raise ValueError
     photo = _decode(frame, False)
@@ -310,7 +309,7 @@ def _edit(header: bytes, frame: bytes) -> bytes:
         )
     w, h = photo.size
     photo = photo.crop((x1 * w // 100, y1 * h // 100, ceil(x2 * w / 100), ceil(y2 * h / 100)))
-    name = _PRESETS[preset]
+    name = PRESETS[preset]
     if name == "restore":
         photo = ImageOps.autocontrast(
             photo.filter(ImageFilter.MedianFilter(3)), cutoff=1, preserve_tone=True
@@ -490,7 +489,7 @@ def _worker() -> None:
             raise ValueError
         sys.stdout.buffer.write(b"ok")
         return
-    if mode not in ("sheet", "thumbnail", "preview", "edit", *_COMPOSE):
+    if mode not in ("sheet", "thumbnail", "preview", "edit", *COMPOSITIONS):
         raise ValueError
     recipe = sys.stdin.buffer.read(_EDIT.size) if mode == "edit" else None
     sheet = mode == "sheet"
@@ -499,15 +498,15 @@ def _worker() -> None:
     cap = (
         300_000
         if sheet or thumbnail
-        else _MAX_OUTPUT
-        if recipe is not None or mode in _COMPOSE
+        else PREVIEW_BYTES
+        if recipe is not None or mode in COMPOSITIONS
         else 4_000_000
     )
     while header := sys.stdin.buffer.read(4):
         length = int.from_bytes(header)
         if len(header) != 4 or not 0 < length <= cap:
             raise ValueError
-        if len(frames) >= (25 if sheet else 4 if mode in _COMPOSE else 1):
+        if len(frames) >= (25 if sheet else 4 if mode in COMPOSITIONS else 1):
             raise ValueError
         frame = sys.stdin.buffer.read(length)
         if len(frame) != length:
@@ -515,7 +514,7 @@ def _worker() -> None:
         frames.append(frame)
     if not frames:
         raise ValueError
-    if mode in _COMPOSE:
+    if mode in COMPOSITIONS:
         if len(frames) < 2 or any(not f.startswith(b"\xff\xd8") for f in frames):
             raise ValueError
         output = _compose([_decode(f, False) for f in frames], mode)

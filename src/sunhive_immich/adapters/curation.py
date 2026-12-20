@@ -11,6 +11,7 @@ from mcp.types import ToolAnnotations
 from PIL import Image
 from pydantic import Field
 
+from sunhive_immich.adapters.mcp.schemas import Handle, StrictNumber
 from sunhive_immich.application.browse import Browse
 from sunhive_immich.application.curation import (
     analyze,
@@ -21,17 +22,16 @@ from sunhive_immich.application.curation import (
     statistics,
 )
 from sunhive_immich.domain.curation import Sample
+from sunhive_immich.domain.limits import PREVIEW_BYTES
 from sunhive_immich.domain.photos import Unavailable
 
-Sheet = Annotated[str, Field(min_length=1, max_length=64)]
-Count = Annotated[int, Field(ge=1, le=25, strict=True)]
 Group = Literal[
     "year", "month", "day", "hour", "city", "country", "folder", "camera", "lens", "kind"
 ]
 
 
 def measure(jpeg: bytes) -> Sample:
-    if not 0 < len(jpeg) <= 1_500_000:
+    if not 0 < len(jpeg) <= PREVIEW_BYTES:
         raise Unavailable
     try:
         with Image.open(io.BytesIO(jpeg), formats=["JPEG"]) as image:
@@ -53,32 +53,32 @@ def register_curation(
     read: ToolAnnotations,
 ) -> None:
     @app.tool(annotations=read)
-    async def asset_details(sheet: Sheet, number: Count) -> dict[str, object]:
+    async def asset_details(sheet: Handle, number: StrictNumber) -> dict[str, object]:
         """Show permitted metadata and labels for a numbered asset in this sheet."""
         async with bounded():
             return details(await current().selection(sheet), number)
 
     @app.tool(annotations=read)
-    async def library_statistics(sheet: Sheet, group_by: Group = "day") -> dict[str, object]:
+    async def library_statistics(sheet: Handle, group_by: Group = "day") -> dict[str, object]:
         """Group the sheet's numbers and known bytes by a metadata field. Dates use capture offsets."""
         async with bounded():
             return statistics(await current().selection(sheet), group_by)
 
     @app.tool(annotations=read)
-    async def curation_compare(sheet: Sheet) -> dict[str, object]:
+    async def curation_compare(sheet: Handle) -> dict[str, object]:
         """Measure thumbnail exposure and sharpness. Compare bursts and duplicate candidates. Originals unverified."""
         async with bounded():
             return compare(await analyze(current(), sheet, measure))
 
     @app.tool(annotations=read)
-    async def curation_highlights(sheet: Sheet, limit: Count = 6) -> dict[str, object]:
+    async def curation_highlights(sheet: Handle, limit: StrictNumber = 6) -> dict[str, object]:
         """Suggest varied album picks using rendered thumbnails, ratings and favorites. No changes."""
         async with bounded():
             return recommend(await analyze(current(), sheet, measure), limit)
 
     @app.tool(annotations=read)
     async def curation_events(
-        sheet: Sheet, gap_hours: Annotated[int, Field(ge=1, le=168, strict=True)] = 6
+        sheet: Handle, gap_hours: Annotated[int, Field(ge=1, le=168, strict=True)] = 6
     ) -> dict[str, object]:
         """Suggest chronological collections and labels. A gap greater than gap_hours starts a new event."""
         async with bounded():
@@ -86,8 +86,8 @@ def register_curation(
 
     @app.tool(annotations=read)
     async def curation_book(
-        sheet: Sheet,
-        limit: Count = 12,
+        sheet: Handle,
+        limit: StrictNumber = 12,
         per_page: Annotated[int, Field(ge=1, le=6, strict=True)] = 2,
     ) -> dict[str, object]:
         """Plan a photo book with a suggested cover and chronological pages. No file or order is created."""

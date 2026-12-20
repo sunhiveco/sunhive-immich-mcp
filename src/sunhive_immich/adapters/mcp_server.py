@@ -1,9 +1,8 @@
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import date
 from typing import Annotated, Any, Literal
-from uuid import UUID
 from weakref import WeakKeyDictionary
 
 from mcp.server import NotificationOptions
@@ -11,70 +10,23 @@ from mcp.server.fastmcp import FastMCP, Image
 from mcp.server.stdio import stdio_server
 from mcp.types import ContentBlock, ImageContent, TextContent, ToolAnnotations
 from mcp.types import Tool as MCPTool
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
+from sunhive_immich.adapters.mcp.schemas import Filters, Handle, Number, Percent
 from sunhive_immich.application.browse import Browse
 from sunhive_immich.application.discovery import catalog, summarize
 from sunhive_immich.application.processing import Processor
 from sunhive_immich.application.registry import DIAGNOSTIC, Decision, Registry
 from sunhive_immich.application.versions import Versions
-from sunhive_immich.domain.dates import interval
-from sunhive_immich.domain.photos import Query, Unavailable
-from sunhive_immich.domain.processing import EditRecipe
+from sunhive_immich.domain.photos import Unavailable
+from sunhive_immich.domain.processing import Composition, EditRecipe, Preset
+
+Bounded = Callable[[], AbstractAsyncContextManager[None]]
+Extensions = Callable[
+    [FastMCP, Callable[[], Browse], Bounded, ToolAnnotations, Callable[[], Versions]], None
+]
 
 READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
-Percent = Annotated[int, Field(strict=True, ge=0, le=200)]
-Handle = Annotated[str, Field(min_length=1, max_length=64)]
-Number = Annotated[int, Field(ge=1, le=25)]
-Text = Annotated[str, Field(min_length=1, max_length=160)]
-Ids = Annotated[list[UUID], Field(max_length=12)]
-
-
-class Filters(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    people: Ids = Field(default_factory=list)
-    albums: Ids = Field(default_factory=list)
-    tags: Ids = Field(default_factory=list)
-    city: Text | None = None
-    country: Text | None = None
-    state: Text | None = None
-    make: Text | None = None
-    model: Text | None = None
-    lens: Text | None = None
-    folder: Text | None = None
-    filename: Text | None = None
-    description: Text | None = None
-    ocr: Text | None = None
-    kind: Literal["IMAGE", "VIDEO"] | None = None
-    rating: Literal[-1, 1, 2, 3, 4, 5] | None = None
-    library: UUID | None = None
-    start: date | None = None
-    end: date | None = None
-    relative: Literal["last_night", "today", "yesterday", "last_7_days", "last_30_days"] | None = (
-        None
-    )
-    timezone: Text | None = None
-    reference: UUID | None = None
-    sort: Literal["asc", "desc"] | None = None
-    random: bool = False
-
-    def query(self, text: str, favorites: bool, unfiled: bool, limit: int) -> Query:
-        since, until = interval(self.start, self.end, self.relative, self.timezone)
-        rest = self.model_dump(
-            exclude={"people", "tags", "albums", "start", "end", "relative", "timezone"}
-        )
-        return Query(
-            text.strip(),
-            favorites,
-            unfiled,
-            limit,
-            people=tuple(self.people),
-            albums=tuple(self.albums),
-            tags=tuple(self.tags),
-            since=since,
-            until=until,
-            **rest,
-        )
 
 
 class RedactedMCP(FastMCP):
@@ -180,7 +132,7 @@ def server(
     *,
     processor: Processor | None = None,
     registry: Registry | None = None,
-    extensions: Callable[..., None] | None = None,
+    extensions: Extensions | None = None,
 ) -> FastMCP:
     live = browse.scope.approved_assets is not None
     if extensions is not None and (live or processor is None or registry is not None):
@@ -322,11 +274,9 @@ def server(
     ) -> list[ImageContent | TextContent]:
         """Inspect up to four distinct numbers in the given order, each followed by its dimensions."""
         async with bounded():
-            if len(set(numbers)) != len(numbers):
-                raise Unavailable
-            parts = [part for n in numbers for part in picture(await current().image(sheet, n))]
-            await current().selection(sheet)
-            return parts
+            return [
+                part for image in await current().images(sheet, numbers) for part in picture(image)
+            ]
 
     if processor is not None and not live:
         engine = processor
@@ -348,9 +298,7 @@ def server(
             saturation: Percent = 100,
             rotation: Literal[0, 90, 180, 270] = 0,
             parent: Handle | None = None,
-            preset: Literal[
-                "natural", "vivid", "monochrome", "restore", "warm", "cool"
-            ] = "natural",
+            preset: Preset = "natural",
             warmth: Annotated[int, Field(strict=True, ge=-100, le=100)] = 0,
             shadows: Annotated[int, Field(strict=True, ge=-100, le=100)] = 0,
             highlights: Annotated[int, Field(strict=True, ge=-100, le=100)] = 0,
@@ -399,20 +347,15 @@ def server(
                 before, after = await drafts().compare(current(), sheet, number, version, baseline)
                 return [*picture(before), *picture(after)]
 
-        async def sources(sheet: str, numbers: list[int]) -> list[bytes]:
-            if len(set(numbers)) != len(numbers):
-                raise Unavailable
-            return [await current().image(sheet, n) for n in numbers]
-
         @app.tool(annotations=read)
         async def edit_compose(
             sheet: Handle,
             numbers: Annotated[list[Number], Field(min_length=2, max_length=4)],
-            mode: Literal["panorama", "collage", "fusion"] = "collage",
+            mode: Composition = "collage",
         ) -> list[ImageContent | TextContent]:
             """Preview a collage, horizontal panorama or exposure fusion of aligned shots."""
             async with bounded():
-                output = await engine.compose(await sources(sheet, numbers), mode)
+                output = await engine.compose(await current().images(sheet, numbers), mode)
                 await current().selection(sheet)
                 return picture(output)
 
@@ -420,12 +363,12 @@ def server(
         async def edit_batch(
             sheet: Handle,
             numbers: Annotated[list[Number], Field(min_length=1, max_length=4)],
-            preset: Literal["natural", "vivid", "monochrome", "restore", "warm", "cool"],
+            preset: Preset,
         ) -> list[ImageContent | TextContent]:
             """Preview the same preset on up to four distinct picks in selection order."""
             async with bounded():
                 outputs = await engine.batch(
-                    await sources(sheet, numbers), EditRecipe(preset=preset)
+                    await current().images(sheet, numbers), EditRecipe(preset=preset)
                 )
                 await current().selection(sheet)
                 return [part for output in outputs for part in picture(output)]

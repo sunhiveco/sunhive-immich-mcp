@@ -2,13 +2,14 @@
 
 import asyncio
 
+from sunhive_immich.domain.limits import PREVIEW_BYTES
 from sunhive_immich.domain.photos import Unavailable
-from sunhive_immich.domain.processing import Composition, EditRecipe
+from sunhive_immich.domain.processing import COMPOSITIONS, Composition, EditRecipe
 from sunhive_immich.ports.processing import PreviewWorker
 
 
 def _valid(jpeg: bytes) -> bool:
-    return type(jpeg) is bytes and 0 < len(jpeg) <= 1_500_000 and jpeg.startswith(b"\xff\xd8")
+    return type(jpeg) is bytes and 0 < len(jpeg) <= PREVIEW_BYTES and jpeg.startswith(b"\xff\xd8")
 
 
 class Processor:
@@ -39,7 +40,7 @@ class Processor:
         if (
             self._slots.locked()
             or type(mode) is not str
-            or mode not in ("panorama", "collage", "fusion")
+            or mode not in COMPOSITIONS
             or not 2 <= len(jpegs) <= 4
             or not all(map(_valid, jpegs))
         ):

@@ -1,12 +1,16 @@
 """Immutable preview edits. Percentages avoid floating-point ambiguity in plans."""
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, get_args
 
 from sunhive_immich.domain.photos import Unavailable
 
 Preset = Literal["natural", "vivid", "monochrome", "restore", "warm", "cool"]
 Composition = Literal["panorama", "collage", "fusion"]
+
+
+PRESETS: tuple[Preset, ...] = get_args(Preset)
+COMPOSITIONS: tuple[Composition, ...] = get_args(Composition)
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,7 +39,7 @@ class EditRecipe:
             or not -15 <= self.straighten <= 15
             or type(self.mirror) is not bool
             or type(self.preset) is not str
-            or self.preset not in ("natural", "vivid", "monochrome", "restore", "warm", "cool")
+            or self.preset not in PRESETS
             or any(
                 type(value) is not int or not 0 <= value <= 200
                 for value in (self.brightness, self.contrast, self.saturation, self.sharpness)
