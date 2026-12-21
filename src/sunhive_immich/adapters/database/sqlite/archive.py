@@ -1,68 +1,24 @@
 """Transactional archive repository. Use LocalArchive for directory admission."""
 
 import json
-import os
 import sqlite3
-import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from uuid import UUID
 
+from sunhive_immich.adapters.database.sqlite._location import boundary, connect
 from sunhive_immich.adapters.database.sqlite._schema import migrate
 from sunhive_immich.domain.archive import MAX_VERSIONS, Entry, History, Rendition, digest
 from sunhive_immich.domain.limits import PREVIEW_BYTES
 from sunhive_immich.domain.photos import Unavailable
 
 
-@contextmanager
-def _boundary() -> Iterator[None]:
-    try:
-        yield
-    except (
-        sqlite3.Error,
-        OSError,
-        ValueError,
-        TypeError,
-        AttributeError,
-        OverflowError,
-        RecursionError,
-    ):
-        raise Unavailable from None
-
-
-def _location(directory: Path | None) -> str:
-    if directory is None:
-        return ":memory:"
-    path = directory / "sunhive-demo.sqlite3"
-    # SQLite can open sidecars during recovery. Check them before touching the main file.
-    for suffix in ("-journal", "-wal", "-shm", ""):
-        candidate = path.with_name(path.name + suffix)
-        try:
-            info = candidate.lstat()
-        except FileNotFoundError:
-            if not suffix:
-                fd = os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-                os.close(fd)
-            continue
-        if (
-            not stat.S_ISREG(info.st_mode)
-            or info.st_nlink != 1
-            or info.st_uid != os.geteuid()
-            or stat.S_IMODE(info.st_mode) != 0o600
-        ):
-            raise Unavailable
-    return path.as_uri() + "?mode=rw"
-
-
 class SQLiteArchive:
     def __init__(self, directory: Path | None) -> None:
-        with _boundary():
-            self._connection = sqlite3.connect(
-                _location(directory), uri=True, timeout=1, isolation_level=None
-            )
+        with boundary():
+            self._connection = connect(directory, "sunhive-demo.sqlite3")
             try:
-                self._connection.execute("PRAGMA trusted_schema=OFF")
                 self._connection.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, PREVIEW_BYTES + 512_000)
                 with self._transaction(write=True):
                     migrate(self._connection)
@@ -71,13 +27,13 @@ class SQLiteArchive:
                 raise
 
     def close(self) -> None:
-        with _boundary():
+        with boundary():
             self._connection.close()
 
     @contextmanager
     def _transaction(self, *, write: bool = False) -> Iterator[None]:
         # Begin reads explicitly so the root and entries come from the same snapshot.
-        with _boundary(), self._connection:
+        with boundary(), self._connection:
             self._connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield
 
@@ -106,7 +62,7 @@ class SQLiteArchive:
         )
 
     def image(self, source: UUID, version: UUID) -> bytes:
-        with _boundary():
+        with boundary():
             row = self._connection.execute(
                 "SELECT content,checksum FROM versions WHERE source=? AND id=?",
                 (str(source), str(version)),

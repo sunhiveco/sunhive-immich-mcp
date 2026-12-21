@@ -1,0 +1,164 @@
+"""Immich v4 transfer wire format. Never modify or associate an existing duplicate."""
+
+from base64 import b64encode
+from datetime import UTC, datetime
+from hashlib import sha1
+from uuid import UUID
+
+from sunhive_immich.adapters.v4.api import Api
+from sunhive_immich.domain.archive import digest
+from sunhive_immich.domain.limits import PREVIEW_BYTES
+from sunhive_immich.domain.photos import Unavailable
+from sunhive_immich.domain.transfers import ORIGINAL_BYTES, Copy, Media, identify_original
+
+_DOWNLOAD = frozenset({"asset.download", "asset.read"})
+_UPLOAD = _DOWNLOAD | {"asset.upload", "album.read"}
+
+
+def _wire_checksum(data: bytes) -> bytes:
+    # Required by the server. Exact bytes are checked separately after downloading.
+    return sha1(data, usedforsecurity=False).digest()
+
+
+def _id(value: object) -> UUID:
+    if type(value) is not str:
+        raise Unavailable
+    try:
+        uid = UUID(value)
+    except ValueError:
+        raise Unavailable from None
+    if not uid.int or str(uid) != value:
+        raise Unavailable
+    return uid
+
+
+class V4Transfers:
+    def __init__(self, api: Api):
+        self._api = api
+
+    async def check_read(self, owner: UUID) -> None:
+        if self._api.owner != owner:
+            raise Unavailable
+        await self._api.require(frozenset({"asset.read", "asset.view", "album.read"}))
+
+    async def check_upload(self, owner: UUID, album: UUID | None) -> None:
+        if self._api.owner != owner:
+            raise Unavailable
+        await self._api.require(_UPLOAD | {"albumAsset.create"} if album else _UPLOAD)
+        if album:
+            await self._api.album(album)
+
+    async def check_download(self, owner: UUID, asset: UUID) -> str:
+        if self._api.owner != owner:
+            raise Unavailable
+        await self._api.require(_DOWNLOAD)
+        row = await self._api.asset(asset)
+        token = row.get("checksum")
+        if (
+            row.get("visibility") != "timeline"
+            or row.get("isArchived") is not False
+            or row.get("isTrashed") is not False
+            or row.get("type") not in ("IMAGE", "VIDEO")
+            or type(token) is not str
+            or len(token) != 28
+        ):
+            raise Unavailable
+        return token
+
+    async def download(self, asset: UUID, revision: str) -> bytes:
+        if await self.check_download(self._api.owner, asset) != revision:
+            raise Unavailable
+        data = await self._api.download(f"assets/{asset}/original", limit=ORIGINAL_BYTES)
+        if (
+            not 0 < len(data) <= ORIGINAL_BYTES
+            or b64encode(_wire_checksum(data)).decode() != revision
+            or await self.check_download(self._api.owner, asset) != revision
+        ):
+            raise Unavailable
+        return data
+
+    async def _duplicate(self, data: bytes) -> UUID | None:
+        check = await self._api.request(
+            "POST",
+            "assets/bulk-upload-check",
+            body={"assets": [{"id": "item", "checksum": _wire_checksum(data).hex()}]},
+        )
+        rows = check.get("results") if isinstance(check, dict) else None
+        if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+            raise Unavailable
+        row = rows[0]
+        if row.get("id") != "item" or row.get("isTrashed", False) is not False:
+            raise Unavailable
+        if row.get("action") == "accept" and not row.get("reason") and row.get("assetId") is None:
+            return None
+        if row.get("action") == "reject" and row.get("reason") == "duplicate":
+            return _id(row.get("assetId"))
+        raise Unavailable
+
+    async def _private_memberships(self, asset: UUID) -> set[UUID]:
+        rows = await self._api.request("GET", "albums", params={"assetId": str(asset)})
+        if not isinstance(rows, list) or len(rows) > 25:
+            raise Unavailable
+        albums: set[UUID] = set()
+        for row in rows:
+            if not isinstance(row, dict):
+                raise Unavailable
+            uid = _id(row.get("id"))
+            await self._api.album(uid)
+            albums.add(uid)
+        return albums
+
+    async def publish(
+        self, data: bytes, source: UUID | None, album: UUID | None, *, original: bool = False
+    ) -> Copy:
+        media = Media.JPEG
+        if original:
+            if source is not None:
+                raise Unavailable
+            media = identify_original(data)
+        elif not data.startswith(b"\xff\xd8") or not 0 < len(data) <= PREVIEW_BYTES:
+            raise Unavailable
+        await self.check_upload(self._api.owner, album)
+        target = await self._duplicate(data)
+        existing = target is not None
+        checksum = digest(data)
+        name = f"sunhive-{source or 'upload'}-{checksum}.{media.value}"
+        if target is None:
+            stamp = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+            row = await self._api.request(
+                "POST",
+                "assets",
+                data={"fileCreatedAt": stamp, "fileModifiedAt": stamp},
+                files={"assetData": (name, data, media.mime)},
+            )
+            if not isinstance(row, dict) or row.get("status") not in ("created", "duplicate"):
+                raise Unavailable
+            existing = row["status"] == "duplicate"
+            target = _id(row.get("id"))
+            if await self._duplicate(data) != target:
+                raise Unavailable
+        if existing:
+            await self._private_memberships(target)
+        info = await self._api.asset(target)
+        if (
+            info.get("type") != ("VIDEO" if media in (Media.MP4, Media.MOV) else "IMAGE")
+            or (not existing and (target == source or info.get("originalFileName") != name))
+            or await self.download(target, b64encode(_wire_checksum(data)).decode()) != data
+        ):
+            raise Unavailable
+        if album and not existing:
+            await self.check_upload(self._api.owner, album)
+            result = await self._api.request(
+                "PUT", f"albums/{album}/assets", body={"ids": [str(target)]}
+            )
+            if (
+                not isinstance(result, list)
+                or len(result) != 1
+                or not isinstance(result[0], dict)
+                or result[0].get("id") != str(target)
+                or result[0].get("success") is not True
+            ):
+                raise Unavailable
+            if album not in await self._private_memberships(target):
+                raise Unavailable
+        return Copy(target, existing, checksum, source, None if existing else album)

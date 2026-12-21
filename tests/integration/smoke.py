@@ -13,6 +13,7 @@ import httpx
 from PIL import Image, ImageDraw, ImageFont
 from runner import require_blacksmith
 from tunnel import fixture_tunnel, pilot_session
+from writer import verify_writer
 
 from sunhive_immich.adapters.disposable_transfer import generated_roundtrip
 from sunhive_immich.adapters.immich import Immich
@@ -163,6 +164,31 @@ async def main():
             },
         )
         if os.getenv("TEST_ML") != "1":
+            writer_key = create(
+                owner,
+                "api-keys",
+                json={
+                    "name": "Disposable writer",
+                    "permissions": [
+                        "user.read",
+                        "asset.read",
+                        "asset.view",
+                        "asset.update",
+                        "asset.statistics",
+                        "memory.read",
+                        "duplicate.read",
+                        "stack.read",
+                        "asset.upload",
+                        "asset.download",
+                        "album.read",
+                        "album.create",
+                        "album.update",
+                        "album.delete",
+                        "albumAsset.create",
+                        "albumAsset.delete",
+                    ],
+                },
+            )["secret"]
             grants = [
                 "user.read",
                 "asset.upload",
@@ -247,7 +273,9 @@ async def main():
     image_id = subprocess.check_output(
         ["/usr/bin/docker", "image", "inspect", "sunhive-m9:ci", "--format", "{{.Id}}"], text=True
     ).strip()
-    async with fixture_tunnel(url, admin_secret, UUID(owner_id), admin=True):
+    async with fixture_tunnel(url, admin_secret, UUID(owner_id), admin=True) as (_, admin_path):
+        if os.getenv("TEST_ML") != "1":
+            await verify_writer(admin_path, writer_key, image_id, private)
         print("Administrator stdio opt-in and default denial passed")
     async with fixture_tunnel(url, secret, UUID(user["id"])) as (secured, profile):
         api = Immich(secured)

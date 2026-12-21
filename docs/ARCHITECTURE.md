@@ -24,9 +24,14 @@ The unit of isolation is a single MCP session over stdio or authenticated loopba
 | adapters/patch_contract.py | Field omission and clear semantics, no write transport | None |
 | adapters/demo.py | Deterministic partial API fixtures | None |
 | adapters/render.py | Decode, orient, resize and encode | Domain |
+| domain/writes.py, metadata.py, collections.py and transfers.py | Intent, validation and transfer receipts | Domain |
+| ports/writes.py, catalog.py and transfers.py | Mutation, listing, storage and delivery contracts | Domain |
+| application/writes.py, remote_transfers.py and insights.py | Bind plans, review effects and aggregate authorized results | Application, ports and domain |
+| adapters/v4/ | Account binding, scoped HTTP, verification and mutation requests | Domain, v4 API, shared HTTP and search translation |
+| adapters/catalog_tools.py, insights_tools.py and transfer_tools.py | Register operator capabilities | Shared MCP schemas and staging, application, ports and domain |
 | bootstrap.py | Process lifetime and dependency injection | All |
 
-The domain, ports and application use the standard library. Extend a use case through a narrow protocol. Keep v4 compatibility differences in the outbound adapter. Avoid cloning the whole client when adding a version. The Immich adapter delegates filter translation to v4_search. MCP handlers may use their shared schemas. The local archive selects the SQLite repository, which owns its migration module. All remaining cross-adapter imports are forbidden. Only the composition root wires them together.
+The domain, ports and application use the standard library. Extend a use case through a narrow protocol. Keep v4 compatibility differences in the outbound adapter. Avoid cloning the whole client when adding a version. The Immich adapter delegates filter translation to v4_search. MCP handlers may use their shared schemas. The local archive selects the SQLite repository, which owns its migration module. The reviewed [writer](WRITER.md) shares staging and bounded HTTP readers. The explicit import graph in the architecture tests forbids other cross-adapter dependencies. Only the composition root wires them together.
 
 A search returns a bounded page. Browse filters each asset and remembers its ID in display order. A sheet request resolves that page, verifies current ownership and visibility for each selection and fetches only the requested rendition. An unavailable item fails the sheet without renumbering the rest. No original fallback is permitted. A session retains up to 32 pages, each usable for five minutes. Browsing persists no media. The optional generated workbench can store reviewed versions in a separate private archive.
 
@@ -41,3 +46,9 @@ Bootstrap supplies an actor, trusted reviewer, scoped callbacks and stores. The 
 The generated scene adapter maps provider fields into immutable scenes and prepares bounded patches with before images. Only a staged change for the same actor can execute. Model arguments cannot confer approval. The isolated image worker validates the serialized recipe again with the shared domain rules before decoding. It never receives a key.
 
 The [architecture checks](../tests/test_architecture.py) enforce static dependency direction and cycles, selected provider boundaries, database placement, tool naming, registry coverage and CI policy. They supplement behavioral checks for replay, stale revisions, unauthorized data, archive recovery and rejected inputs.
+
+## Account reports and durable operator state
+
+The report protocol in `ports/reports.py` defines group membership, typed private details and statistics. The v4 implementation owns response validation and reuses search translation. The application checks current selection access before releasing members. MCP registration owns optional exposure. Search and report continuations share query validation and page traversal. They maintain independent session limits. The worker uses the same bounded decoder for grids and exports.
+
+Catalog reads, event discovery and collection mutations share a v4 directory reader. Reversible metadata uses the operation engine's existing plan invalidation, expiry, approval and undo checks. The upload journal, receipt repository and version archive share private SQLite location validation. Only database adapters own SQL. Public URL import has an isolated credential-free transport and shares host syntax validation with the Immich transport.

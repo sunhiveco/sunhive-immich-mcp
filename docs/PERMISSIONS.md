@@ -1,6 +1,8 @@
 # Permission matrix
 
-The demo accepts no API key. The disposable v4.0.0 test uses exactly `asset.read`, `asset.view`, `album.read` and `user.read`. See the [release OpenAPI document](https://github.com/immich-app/immich/blob/v4.0.0/open-api/immich-openapi-specs.json).
+This table describes the **read-only pilot**. The opt-in [writer](WRITER.md) has separate permission tables for [metadata](METADATA.md), [collections](COLLECTIONS.md) and [transfers](TRANSFERS.md). Each action requires key grants and operator approval regardless of account role.
+
+The demo accepts no API key. The disposable v4.0.0 pilot uses exactly `asset.read`, `asset.view`, `album.read` and `user.read`. See the [release OpenAPI document](https://github.com/immich-app/immich/blob/v4.0.0/open-api/immich-openapi-specs.json).
 
 | Request under /api | Permission | Local policy |
 |---|---|---|

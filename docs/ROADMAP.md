@@ -4,27 +4,30 @@ Targets describe planned releases. No release has shipped. M0 and M1 form the me
 
 M2–M4 include the v4 adapter, two MCP transports and a disposable integration test. M5 checks identity, visibility and album overlap. M6–M7 cover typed searches, bounded counts and sheet-level discovery. M8 provides previews, thumbnails and contact sheets.
 
-Before live validation, check direct asset sharing, redaction and worker isolation. Disposable tests cover semantic search, OCR and graphical selection. Verify each intended desktop application separately. Global diagnostics and face thumbnails remain disabled. Native HDR and JPEG XL processing remain outside the supported rendering path. See [pilot gates](PRODUCTION_TESTING.md).
+Before live validation, check direct asset sharing, redaction and worker isolation. Disposable tests cover semantic search, OCR and graphical selection. Verify each intended desktop application separately. The writer can read queue counters only with administrator opt-in and queue.read. Private face thumbnails require explicit opt-in and person.read. Native HDR and JPEG XL processing remain outside the supported rendering path. See [pilot gates](PRODUCTION_TESTING.md).
 
-## Combined development batch
+## Current development status
 
-The [workbench](WORKBENCH.md) exercises the following milestones together. A working generated example does not establish live compatibility.
+The generated [workbench](WORKBENCH.md) and the opt-in local stdio `writer` serve different purposes. The workbench changes generated data. The writer can operate across the configured owner's Immich library. It requires explicit configuration, individual API permissions and trusted terminal review for writes. The scoped read profiles remain read-only. HTTP serves generated scenes only.
 
-| Milestones | Implemented in this batch | Outstanding acceptance |
+These entries describe code in the development tree. Acceptance requires recorded results for the release revision. The milestone lists below describe the complete target scope and gates.
+
+| Milestones | Available in development | Remaining work or evidence |
 |---|---|---|
-| M10–M12 | Local terminal review, conditional generated changes and undo, private version records | Live preconditions, native Immich edit recovery, durable operation reconciliation |
-| M13–M14 | Resumable in-memory staging, generated downloads, disposable API transfer checks, trash and restore | Approved live transfers, exports and cleanup, sharing, jobs, face operations |
-| M15 | Measurements, candidate comparisons, ranked picks and event grouping | Original and HDR evaluation, representative quality review |
-| M16–M17 | Local presets, batches, compositions, horizontal stitching and model approval contract | Validated model providers, advanced geometry, full-resolution output and verified derived uploads |
-| M18 | [Reference coverage](FEATURE_PARITY.md) | Close outstanding behavior and validation gaps |
-| M19–M20 | [Release checklist](RELEASE_CHECKLIST.md), archive recovery and demo guide | Evidence across versions, clients and environments, authorized release |
-| M21 | Book planning and offline review of separate server profiles | Scheduling, additional models, configuration UI and administrative interface |
+| M5–M9 | Scoped photo browsing, read profiles and writer-only [directory](COLLECTIONS.md) and [scan](INSIGHTS.md) tools | Direct asset sharing checks, large-library behavior, desktop client and rendering evidence |
+| M10 | Permission-aware reads, explicit writer actions, terminal review, expiry, state fingerprints, replay prevention, generated undo and reviewed metadata undo | Durable reconciliation after disconnect, extended remote undo and concurrent-write handling |
+| M11–M12 | Draft edits, local generated archive, [metadata and stack actions](METADATA.md), private albums and membership | Native reversible edits, durable remote lineage, account-wide change review and per-action v4 validation |
+| M13 | [Reviewed transfers](TRANSFERS.md), local and allowlisted imports, resumable private staging, sanitized preview uploads, approved draft publication, private original and ZIP exports, session cleanup | Full-resolution derived images, native multipart sessions and reconciliation, broader formats and handoffs |
+| M14 | [Expiring links and event filing](COLLECTIONS.md), selected trash and restore, job requests, queue status and people merges | Unattended event automation, per-job completion and merge side effects |
+| M15 | [SDR thumbnail evaluation and rankings](CURATION.md), event and book suggestions | Original and HDR evaluation, representative visual acceptance and false-positive analysis |
+| M16–M17 | Local presets, batches, compositions, horizontal stitching and [model approval contract](ENHANCEMENT.md) | Validated providers, advanced geometry, full-resolution processing and verified multi-source publication |
+| M18 | [62 reference tool mappings](FEATURE_PARITY.md), permissions, tests and intentional restrictions | Compare release limits and record passing evidence for every option |
+| M19–M20 | [Release checklist](RELEASE_CHECKLIST.md), archive recovery and demo guide | Compatibility matrix, independent security review, client and performance measurements, authorized release |
+| M21 | Book plans, proposed event labels and offline checks of separate profiles | Scheduling, additional models, interactive configuration, administrative interface and book output |
 
 ## Dependencies
 
 M0 and M1 establish shared contracts. M2, M3 and M4 can then advance concurrently with an independent boundary review. M5 gates user data. M6 and M7 feed M8. M9 requires all earlier gates. M10 and M11 can proceed in parallel. M12–M14 require approvals for changes. M15–M17 need safe media retrieval and processing. M18–M20 gate a stable release. M21 begins with opt-in suggestions.
-
-
 
 ## M0 — Specification and scope
 
@@ -210,7 +213,7 @@ Use a reasoning model for authorization design and failure analysis, a coding mo
 
 ## M10 — Approval and operation engine
 
-M10a implements [permission-aware discovery](TOOL_REGISTRATION.md) for scoped reads. M10b provides a [session operation engine](OPERATIONS.md). Trusted review UI, durable reconciliation and live conditional backends remain open.
+M10a implements [permission-aware discovery](TOOL_REGISTRATION.md) for scoped reads. M10b provides a [session operation engine](OPERATIONS.md). The writer binds an intent and state fingerprint to a short-lived terminal approval. It inspects the state again before dispatch and blocks further mutations through that writer after an ambiguous outcome. The server can still change between inspection and dispatch. Durable history, cross-session reconciliation and remote undo remain open.
 
 **v4 target** — Explicit field-clearing semantics.
 
@@ -228,8 +231,8 @@ M10a implements [permission-aware discovery](TOOL_REGISTRATION.md) for scoped re
 ## M11 — Processing worker, basic edits and draft versions
 
 - M11a provides the [bounded worker](RENDERING.md) and health check.
-- M11b adds synthetic stdio resizing, rotation, brightness, contrast and saturation previews.
-- M11c adds session recipe branches, listing and before/after comparison. Verify expiry and isolation. Persistent saves and real photo editing remain disabled.
+- M11b adds bounded resizing, rotation, brightness, contrast and saturation previews for generated stdio and the explicitly configured writer.
+- M11c adds session recipe branches, listing and before/after comparison. The workbench can persist generated versions locally. The writer can publish an approved JPEG preview as a new asset. Native edits, persistent remote branch history and primary selection remain open.
 
 - Isolated runtime.
 - Job contracts.
@@ -247,6 +250,8 @@ M10a implements [permission-aware discovery](TOOL_REGISTRATION.md) for scoped re
 **v4 target** — Bulk tag state and PATCH-based changes.
 
 **Release:** v0.6.0
+
+The [disposable writer scenario](../tests/integration/writer.py) exercises favorite changes and a private album lifecycle through MCP. Its fixture reviewer checks replay without a production key. Other mutation paths need their own disposable evidence. A successful mock response alone cannot establish server compatibility.
 
 - Album creation and management.
 - Design the owner-scoped lineage store and stack association. Preserve existing stack membership. Test primary selection and revert on generated assets.
@@ -267,6 +272,8 @@ M10a implements [permission-aware discovery](TOOL_REGISTRATION.md) for scoped re
 
 **Release:** v0.7.0
 
+The current transfer path accepts up to four JPEGs per batch, each at most 1,500,000 bytes. It re-encodes a preview up to 1024 pixels on its longest edge. Original downloads are separate, capped at 32 MiB and confined to the operator workspace. Session staging cannot resume after a restart. The transfer plan still includes native server chunking, broader input formats and supported client handoffs.
+
 - All IO requirements.
 - Upload recovery.
 - Save a full-resolution derived asset with explicit consent, verified hash, version history, optional album or stack and idempotent recovery. Exercise partial association failure without deleting any asset.
@@ -280,6 +287,8 @@ M10a implements [permission-aware discovery](TOOL_REGISTRATION.md) for scoped re
 **v4 target** — Updated job names and failed-job handling.
 
 **Release:** v0.8.0
+
+Event filing uses explicit IDs and numbering. It supports offset-aware times, padding, camera or filename prefix rules and duplicate title rejection. Automatic discovery, clock correction and pre-execution camera summaries remain open. Link revocation requires an unchanged link created in the same session. Reprocessing acknowledges job submission. People merges may be irreversible.
 
 - Event organization.
 - Expiring share links.
@@ -295,6 +304,8 @@ M10a implements [permission-aware discovery](TOOL_REGISTRATION.md) for scoped re
 
 **Release:** v0.9.0
 
+Current comparisons use bounded thumbnails. Matching rendered bytes cannot establish original file equality. Keep duplicate recommendations advisory. Verify quality on licensed or generated examples before extending these judgments to HDR content.
+
 - Sharpness assessment.
 - Exposure assessment.
 - Burst comparison.
@@ -309,6 +320,8 @@ M10a implements [permission-aware discovery](TOOL_REGISTRATION.md) for scoped re
 
 **Release:** v0.10.0
 
+The enhancement contract currently uses synthetic providers in tests. No AI provider ships or runs through an MCP tool. A local preset does not invoke a model.
+
 - M16e extends local adjustments, formats, geometry and print output.
 - M16f evaluates local restoration, enlargement and generative edits.
 - M16g gates optional remote providers on privacy, retention, disclosure and cost approval.
@@ -321,6 +334,8 @@ M10a implements [permission-aware discovery](TOOL_REGISTRATION.md) for scoped re
 **v4 target** — Color consistency and HDR-aware source handling.
 
 **Release:** v0.11.0
+
+Horizontal preview stitching covers a limited set of compatible inputs. Confirm robust order, overlap, exposure, seam handling and source provenance before connecting a panorama result to an approved full-resolution upload.
 
 - Overlap detection.
 - Image sequencing.
@@ -345,7 +360,7 @@ Every documented capability from both reference projects must be associated with
 - A supported permission profile.
 - Any intentional safety restriction.
 
-We should also recheck both projects at this point for functionality introduced since the initial comparison.
+The M18 README comparison found no changes from the pinned references. Repeat the comparison at release review. Verify behavior and edge cases on disposable v4 fixtures, including every deliberate difference in the [audit](FEATURE_PARITY.md).
 
 ## M19 — Production readiness
 

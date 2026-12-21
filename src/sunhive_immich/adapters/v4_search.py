@@ -6,7 +6,12 @@ from sunhive_immich.domain.photos import Query, Unavailable
 
 
 def request(query: Query, cursor: str | None) -> tuple[str, dict[str, object]]:
-    filters: dict[str, object] = {"visibility": {"eq": "timeline"}, "isOffline": {"eq": False}}
+    filters: dict[str, object] = {
+        "visibility": {"eq": query.visibility}
+        if query.visibility != "all"
+        else {"in": ["timeline", "archive", "hidden"]},
+        "isOffline": {"eq": False},
+    }
     for key, value in (
         ("city", query.city),
         ("state", query.state),
@@ -29,8 +34,10 @@ def request(query: Query, cursor: str | None) -> tuple[str, dict[str, object]]:
     ):
         if ids:
             filters[key] = {"all": list(map(str, ids))}
+    if query.minimum_bytes is not None:
+        filters["fileSizeInBytes"] = {"gte": query.minimum_bytes}
     if query.since or query.until:
-        filters["takenAt"] = {
+        filters["createdAt" if query.date_field == "upload" else "takenAt"] = {
             k: d.astimezone(UTC).isoformat()
             for k, d in (("gte", query.since), ("lt", query.until))
             if d
@@ -55,5 +62,10 @@ def request(query: Query, cursor: str | None) -> tuple[str, dict[str, object]]:
             body["queryAssetId"] = str(query.reference)
         return "search/smart", body
     if query.sort:
-        body["orderBy"] = {"field": "fileCreatedAt", "direction": query.sort}
+        body["orderBy"] = {
+            "field": {"taken": "fileCreatedAt", "size": "fileSizeInBytes", "rating": "rating"}[
+                query.sort_field
+            ],
+            "direction": query.sort,
+        }
     return "search/metadata", body

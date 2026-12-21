@@ -1,5 +1,7 @@
 name: Disposable Immich
 on:
+  push:
+    branches: ['checks/workbench/*']
   release:
     types: [published]
   workflow_dispatch:
@@ -61,7 +63,7 @@ jobs:
           grep -q sheet "$RUNNER_TEMP/result.json"
   smoke:
     name: Disposable smoke ${{ matrix.mode }}
-    if: github.event_name == 'release' || inputs.focus == 'offline' || inputs.focus == 'ml'
+    if: startsWith(github.ref, 'refs/heads/checks/workbench/writer-') || github.event_name == 'release' || inputs.focus == 'offline' || inputs.focus == 'ml'
     strategy:
       fail-fast: false
       matrix:
@@ -89,9 +91,20 @@ jobs:
         run: |
           echo "COMPOSE_FILE=tests/integration/compose.yml:tests/integration/ml.yml" >> "$GITHUB_ENV"
           echo "TEST_ML=1" >> "$GITHUB_ENV"
+      - name: Fetch missing public fixture images one at a time
+        run: |
+          docker compose config --images > "$RUNNER_TEMP/fixture-images"
+          while IFS= read -r image; do
+            if docker image inspect "$image" > /dev/null 2>&1; then continue; fi
+            for delay in 5 15 35 65 90; do
+              if docker pull --quiet "$image"; then break; fi
+              sleep "$delay"
+            done
+            docker image inspect "$image" > /dev/null 2>&1 || docker pull --quiet "$image"
+          done < "$RUNNER_TEMP/fixture-images"
       - name: Start and verify Immich v4 and PostgreSQL 19
         run: |
-          docker compose up -d --wait --wait-timeout 360
+          docker compose up -d --pull never --wait --wait-timeout 360
           docker compose exec -T database psql -U postgres -d immich -Atc 'show server_version_num' | grep -E '^19[0-9]{4}$'
           uv run --frozen python tests/integration/smoke.py
       - name: Show service health on failure

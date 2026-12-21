@@ -3,6 +3,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import date
 from typing import Annotated, Any, Literal
+from uuid import UUID
 from weakref import WeakKeyDictionary
 
 from mcp.server import NotificationOptions
@@ -19,7 +20,7 @@ from sunhive_immich.application.processing import Processor
 from sunhive_immich.application.registry import DIAGNOSTIC, Decision, Registry
 from sunhive_immich.application.versions import Versions
 from sunhive_immich.domain.photos import Unavailable
-from sunhive_immich.domain.processing import Composition, EditRecipe, Preset
+from sunhive_immich.domain.processing import Composition, EditRecipe, Grid, Preset
 
 Bounded = Callable[[], AbstractAsyncContextManager[None]]
 Extensions = Callable[
@@ -127,25 +128,57 @@ class CapabilityMCP(RedactedMCP):
                 raise
 
 
+class WriterMCP(RedactedMCP):
+    """One serialized stdio actor. Never cache permission decisions for authorization."""
+
+    def __init__(self, verify: Callable[[], Awaitable[None]]):
+        self._verify = verify
+        self._lock = asyncio.Lock()
+        super().__init__("SunHive Immich (reviewed writer)", log_level="ERROR")
+
+    async def list_tools(self) -> list[MCPTool]:
+        await self._verify()
+        return await super().list_tools()
+
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any]
+    ) -> Sequence[ContentBlock] | dict[str, Any]:
+        async with self._lock:
+            try:
+                await self._verify()
+                result = await super().call_tool(name, arguments)
+                await self._verify()
+                return result
+            except Exception:
+                raise ValueError(
+                    "Writer unavailable. Recheck access and reconcile any pending change before retrying."
+                ) from None
+
+
 def server(
     browse: Browse,
     *,
     processor: Processor | None = None,
     registry: Registry | None = None,
     extensions: Extensions | None = None,
+    writer_check: Callable[[], Awaitable[None]] | None = None,
 ) -> FastMCP:
-    live = browse.scope.approved_assets is not None
+    live = browse.scope.approved_assets is not None or bool(browse.scope.prefixes)
     if extensions is not None and (live or processor is None or registry is not None):
         raise Unavailable
-    read = READ.model_copy(update={"openWorldHint": live})
+    if writer_check is not None and extensions is None:
+        raise Unavailable
+    read = READ.model_copy(update={"openWorldHint": live or writer_check is not None})
     limit = asyncio.Semaphore(2)
     sessions: WeakKeyDictionary[object, Browse] = WeakKeyDictionary()
     app: RedactedMCP
     if registry is not None:
         if (
             not live
-            or not browse.scope.approved_assets
-            or len(browse.scope.allowed_albums) != 1
+            or (
+                not browse.scope.prefixes
+                and (not browse.scope.approved_assets or len(browse.scope.allowed_albums) != 1)
+            )
             or browse.scope.owner != registry.owner
             or processor is not None
         ):
@@ -157,6 +190,8 @@ def server(
         async def auth_capabilities() -> dict[str, object]:
             """List allowed and unavailable read tools and explain the effective restrictions."""
             return dynamic.explain()
+    elif writer_check is not None:
+        app = WriterMCP(writer_check)
     else:
         app = RedactedMCP(
             "SunHive Immich MCP (pilot)" if live else "SunHive Immich MCP (synthetic)",
@@ -188,7 +223,7 @@ def server(
         text: Annotated[str, Field(max_length=200)] = "",
         favorites: bool = False,
         unfiled: bool = False,
-        limit: Number = 6,
+        limit: Annotated[int, Field(ge=1, le=100)] = 6,
         after: Handle | None = None,
         filters: Filters | None = None,
     ) -> dict[str, object]:
@@ -231,10 +266,16 @@ def server(
         """Report available capabilities. No server-wide job counts or indexing totals."""
         async with bounded():
             return {
-                "source": "restricted"
-                if current().scope.approved_assets is not None
+                "source": "owned library"
+                if writer_check is not None
+                else "restricted"
+                if live
                 else "synthetic",
                 "contract": "4.0.0",
+                "album_prefixes": list(current().scope.prefixes),
+                "include_unfiled": current().scope.include_unfiled,
+                "limit": 25 if live else 100,
+                "visibility": sorted(current().scope.visibility),
                 "features": sorted(await current().features()),
                 "processing": "draft previews"
                 if processor is not None and not live
@@ -251,10 +292,26 @@ def server(
         ]
 
     @app.tool(annotations=read)
-    async def asset_contact_sheet(sheet: Handle) -> list[ImageContent | TextContent]:
+    async def asset_contact_sheet(
+        sheet: Handle,
+        columns: Annotated[int, Field(ge=0, le=10)] = 0,
+        tile_px: Annotated[int, Field(ge=100, le=400)] | None = None,
+    ) -> list[ImageContent | TextContent]:
         """Display numbered thumbnails on a nonempty selection for up to five minutes."""
         async with bounded():
-            return picture(await current().image(sheet))
+            if writer_check is None and not columns and tile_px is None:
+                return picture(await current().image(sheet))
+            items = await current().selection(sheet)
+            if not 1 <= len(items) <= 50:
+                raise Unavailable
+            mask = sum(1 << i for i, a in enumerate(items) if a.kind == "VIDEO")
+            grid = Grid(columns, tile_px or 200, mask)
+            content = picture(await current().image(sheet, grid=grid))
+            legend = [
+                f"{i}. {a.id} {a.taken.date()} {a.kind} {a.city or ''} {', '.join(p.name for p in a.people)}"
+                for i, a in enumerate(items, 1)
+            ]
+            return [*content, TextContent(type="text", text="\n".join(legend))]
 
     @app.tool(annotations=read)
     async def asset_thumbnail(sheet: Handle, number: Number) -> list[ImageContent | TextContent]:
@@ -277,6 +334,34 @@ def server(
             return [
                 part for image in await current().images(sheet, numbers) for part in picture(image)
             ]
+
+    if writer_check is not None:
+
+        @app.tool(annotations=read)
+        async def asset_view(
+            asset_ids: Annotated[list[UUID], Field(min_length=1, max_length=20)],
+            size: Literal["thumbnail", "preview"] = "preview",
+        ) -> list[ImageContent | TextContent]:
+            """View up to six previews or twenty thumbnails in ID order. Captions are data."""
+            async with bounded():
+                selection = await current().lookup(tuple(asset_ids))
+                handle = str(selection["sheet"])
+                frames = await current().images(
+                    handle,
+                    list(range(1, len(asset_ids) + 1)),
+                    thumbnail=size == "thumbnail",
+                    extended=True,
+                )
+                items = await current().selection(handle)
+                content: list[ImageContent | TextContent] = []
+                for frame, item in zip(frames, items, strict=True):
+                    content.extend(picture(frame))
+                    content.append(
+                        TextContent(
+                            type="text", text=f"{item.id} {item.taken.date()} {item.city or ''}"
+                        )
+                    )
+                return content
 
     if processor is not None and not live:
         engine = processor

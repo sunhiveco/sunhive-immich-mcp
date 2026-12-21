@@ -26,6 +26,23 @@ class Processor:
         except TimeoutError:
             raise Unavailable from None
 
+    async def export(self, jpeg: bytes, *, webp: bool, edge: int, quality: int) -> bytes:
+        if (
+            self._slots.locked()
+            or not _valid(jpeg)
+            or type(webp) is not bool
+            or type(edge) is not int
+            or type(quality) is not int
+            or not 1 <= edge <= 1024
+            or not 1 <= quality <= 95
+        ):
+            raise Unavailable
+        try:
+            async with self._slots, asyncio.timeout(8):
+                return await self._worker.export(jpeg, webp=webp, edge=edge, quality=quality)
+        except TimeoutError:
+            raise Unavailable from None
+
     async def batch(self, jpegs: list[bytes], recipe: EditRecipe) -> list[bytes]:
         if not 1 <= len(jpegs) <= 4 or not all(map(_valid, jpegs)):
             raise Unavailable

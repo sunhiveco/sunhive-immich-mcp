@@ -1,10 +1,11 @@
 """Actions allowed in a generated, single-user workspace."""
 
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from enum import StrEnum
 from uuid import UUID, uuid4
 
+from sunhive_immich.domain import metadata
 from sunhive_immich.domain.operations import Refused
 
 
@@ -39,18 +40,6 @@ class Edit(StrEnum):
     PERSON_FAVORITE = "favorite_person"
     ASSIGN = "assign_person"
     UNASSIGN = "remove_person"
-
-
-def _bool(value: str) -> bool:
-    if value not in {"true", "false"}:
-        raise Refused
-    return value == "true"
-
-
-def _label(value: str) -> str:
-    if not value.strip() or len(value) > 100 or not value.isprintable():
-        raise Refused
-    return value.strip()
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,24 +99,23 @@ class Scene:
     def edit(self, action: Edit, value: str) -> "Scene":
         match action:
             case Edit.FAVORITE:
-                return replace(self, favorite=_bool(value))
+                return replace(self, favorite=metadata.boolean(value))
             case Edit.RATING:
-                if value not in {"clear", "-1", "1", "2", "3", "4", "5"}:
-                    raise Refused
-                return replace(self, rating=None if value == "clear" else int(value))
+                return replace(self, rating=metadata.rating(value))
             case Edit.CAPTION | Edit.APPEND:
                 return replace(
-                    self, caption=(self.caption if action == Edit.APPEND else "") + value
+                    self,
+                    caption=metadata.caption(value, self.caption if action == Edit.APPEND else ""),
                 )
             case Edit.LOCATION:
-                if value == "clear":
-                    return replace(self, location=None)
-                lat, lon = map(float, value.split(","))
-                return replace(self, location=(lat, lon))
-            case Edit.TAKEN:
-                return replace(self, taken=datetime.fromisoformat(value))
-            case Edit.SHIFT:
-                return replace(self, taken=self.taken + timedelta(seconds=int(value)))
+                return replace(
+                    self, location=None if value == "clear" else metadata.coordinates(value)
+                )
+            case Edit.TAKEN | Edit.SHIFT:
+                return replace(
+                    self,
+                    taken=metadata.capture(value, self.taken if action == Edit.SHIFT else None),
+                )
             case Edit.ARCHIVE | Edit.UNARCHIVE:
                 return replace(self, archived=action == Edit.ARCHIVE)
             case Edit.TRASH | Edit.RESTORE:
@@ -139,7 +127,7 @@ class Scene:
 def _modify(item: Relation, action: Edit, value: str, members: set[UUID]) -> Relation:
     if isinstance(item, Album):
         if action == Edit.RENAME_ALBUM:
-            return replace(item, name=_label(value))
+            return replace(item, name=metadata.label(value))
         if action == Edit.DESCRIPTION:
             return replace(item, description=value)
         if action == Edit.SORT and value in {"asc", "desc"}:
@@ -148,13 +136,13 @@ def _modify(item: Relation, action: Edit, value: str, members: set[UUID]) -> Rel
             return replace(item, cover=UUID(value))
     if isinstance(item, Person):
         if action == Edit.PERSON:
-            return replace(item, name=_label(value))
+            return replace(item, name=metadata.label(value))
         if action == Edit.HIDE:
-            return replace(item, hidden=_bool(value))
+            return replace(item, hidden=metadata.boolean(value))
         if action == Edit.PERSON_FAVORITE:
-            return replace(item, favorite=_bool(value))
+            return replace(item, favorite=metadata.boolean(value))
         if action == Edit.BIRTHDAY:
-            return replace(item, birthday=None if value == "clear" else date.fromisoformat(value))
+            return replace(item, birthday=metadata.birthday(value))
     raise Refused
 
 
@@ -183,9 +171,9 @@ def _change_memberships(
     all_items = [m for s in scenes for m in s.memberships if isinstance(m, kind)]
     item: Relation | None = next((m for m in all_items if m.id == related), None)
     if action == Edit.CREATE_ALBUM:
-        item = Album(uuid4(), _label(value))
+        item = Album(uuid4(), metadata.label(value))
     elif action == Edit.TAG and related is None:
-        name = "/".join(_label(s) for s in _label(value).split("/"))
+        name = "/".join(metadata.label(s) for s in metadata.label(value).split("/"))
         item = next((m for m in all_items if m.name == name), Tag(uuid4(), name))
     if item is None or any(m.id == item.id and m != item for m in all_items):
         raise Refused

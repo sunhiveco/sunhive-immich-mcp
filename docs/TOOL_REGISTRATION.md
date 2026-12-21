@@ -45,3 +45,9 @@ Build discovery and authorization tests in parallel with isolated transfer stagi
 ## Acceptance
 
 Run a generated permission matrix on hosted CI, covering missing and additional grants, mismatched owners, role changes, stale sessions, replayed approvals and unsupported features. Use disposable v4 accounts to exercise creation, original byte comparison, duplicate detection, private album membership, renaming and refused writes. Verify discovery and direct calls in a real stdio client. A production pilot needs independent approval for named actions and retention. Direct API integration tests alone do not establish that a write tool is available.
+
+## Read-only prefix profile
+
+Start `sunhive-immich-mcp --profile prefixes --photos --config /private/example/prefixes.toml` with the pilot's transport, key path and expected owner at the top level. Put the renderer image ID at the top level too. Supply `prefixes = ["Family-", "Travel-"]` and optionally `include_unfiled = true`. Omit the photos and writer tables. The capability registry also respects `allowed_tools`. Every membership must be private and match an allowed case-sensitive prefix. Unfiled assets are excluded by default. A rename or newly conflicting membership invalidates access on the next check. Empty prefixes and wildcard access are rejected. `library_capabilities` reports the policy and the 25-item page limit.
+
+The [writer](WRITER.md) operates under separate account-wide authorization. Its `share_prefix` limits public link creation only. Never use the writer for a client that must stay inside the read-only prefix policy.
