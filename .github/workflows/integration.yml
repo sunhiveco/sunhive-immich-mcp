@@ -63,7 +63,7 @@ jobs:
           grep -q sheet "$RUNNER_TEMP/result.json"
   smoke:
     name: Disposable smoke ${{ matrix.mode }}
-    if: startsWith(github.ref, 'refs/heads/checks/workbench/writer-') || github.event_name == 'release' || inputs.focus == 'offline' || inputs.focus == 'ml'
+    if: startsWith(github.ref, 'refs/heads/checks/workbench/inline-edit-') || startsWith(github.ref, 'refs/heads/checks/workbench/writer-') || github.event_name == 'release' || inputs.focus == 'offline' || inputs.focus == 'ml'
     strategy:
       fail-fast: false
       matrix:

@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Protocol
 from uuid import UUID
 
@@ -8,6 +9,8 @@ from sunhive_immich.domain.transfers import (
     ImportFile,
     Stage,
     TransferStatus,
+    VersionPublication,
+    VersionReceipt,
 )
 
 
@@ -24,11 +27,26 @@ class ExportStore(Protocol):
 class TransferBackend(Protocol):
     async def check_read(self, owner: UUID) -> None: ...
     async def check_upload(self, owner: UUID, album: UUID | None) -> None: ...
+    async def capture_time(self, owner: UUID, asset: UUID) -> datetime: ...
     async def check_download(self, owner: UUID, asset: UUID) -> str: ...
     async def download(self, asset: UUID, revision: str) -> bytes: ...
     async def publish(
-        self, data: bytes, source: UUID | None, album: UUID | None, *, original: bool = False
+        self,
+        data: bytes,
+        source: UUID | None,
+        album: UUID | None,
+        *,
+        original: bool = False,
+        capture_time: datetime | None = None,
+        client_edit: bool = False,
+        source_revision: str | None = None,
     ) -> Copy: ...
+
+
+class VersionLineageStore(Protocol):
+    def reserve(self, publication: VersionPublication) -> None: ...
+    def finish(self, publication: VersionPublication, copy: Copy) -> None: ...
+    def lookup(self, derived: UUID) -> VersionReceipt | None: ...
 
 
 class StagingJournal(Protocol):

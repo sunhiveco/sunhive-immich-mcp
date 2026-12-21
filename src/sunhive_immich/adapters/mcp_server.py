@@ -129,16 +129,23 @@ class CapabilityMCP(RedactedMCP):
 
 
 class WriterMCP(RedactedMCP):
-    """One serialized stdio actor. Never cache permission decisions for authorization."""
+    """One serialized actor. Never cache permission decisions for authorization."""
 
-    def __init__(self, verify: Callable[[], Awaitable[None]]):
+    def __init__(
+        self, verify: Callable[[], Awaitable[None]], allowed: frozenset[str] | None = None
+    ):
         self._verify = verify
+        self._allowed = allowed
         self._lock = asyncio.Lock()
         super().__init__("SunHive Immich (reviewed writer)", log_level="ERROR")
 
     async def list_tools(self) -> list[MCPTool]:
         await self._verify()
-        return await super().list_tools()
+        return [
+            tool
+            for tool in await super().list_tools()
+            if self._allowed is None or tool.name in self._allowed
+        ]
 
     async def call_tool(
         self, name: str, arguments: dict[str, Any]
@@ -146,6 +153,8 @@ class WriterMCP(RedactedMCP):
         async with self._lock:
             try:
                 await self._verify()
+                if self._allowed is not None and name not in self._allowed:
+                    raise Unavailable
                 result = await super().call_tool(name, arguments)
                 await self._verify()
                 return result
@@ -162,11 +171,14 @@ def server(
     registry: Registry | None = None,
     extensions: Extensions | None = None,
     writer_check: Callable[[], Awaitable[None]] | None = None,
+    writer_tools: frozenset[str] | None = None,
 ) -> FastMCP:
     live = browse.scope.approved_assets is not None or bool(browse.scope.prefixes)
     if extensions is not None and (live or processor is None or registry is not None):
         raise Unavailable
-    if writer_check is not None and extensions is None:
+    if (writer_check is not None and extensions is None) or (
+        writer_tools is not None and (writer_check is None or not writer_tools)
+    ):
         raise Unavailable
     read = READ.model_copy(update={"openWorldHint": live or writer_check is not None})
     limit = asyncio.Semaphore(2)
@@ -191,7 +203,7 @@ def server(
             """List allowed and unavailable read tools and explain the effective restrictions."""
             return dynamic.explain()
     elif writer_check is not None:
-        app = WriterMCP(writer_check)
+        app = WriterMCP(writer_check, writer_tools)
     else:
         app = RedactedMCP(
             "SunHive Immich MCP (pilot)" if live else "SunHive Immich MCP (synthetic)",

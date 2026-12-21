@@ -13,3 +13,18 @@ Group related PRs on one reviewed integration branch. Record the included PRs an
 On release, Blacksmith runners execute `ruff check src tests`, `ruff format --check src tests`, `mypy src`, `pytest -q` and a distribution build on Python 3.12 and 3.13. The suite exercises dependency direction, synthetic access revocation, pagination binding, disallowed media responses, malformed visibility and zero original requests. No production secrets are required.
 
 A [separate hosted workflow](INTEGRATION.md) exercises a disposable Immich v4.0.0 and PostgreSQL 19 stack with two synthetic users, shared and restricted albums, generated JPEGs and disabled ML. Real ranking, OCR, mixed media performance and visual display in each supported client still require validation.
+
+## Inline edit round trip
+
+Use two owners and a generated fixture in a disposable library. Seed one visible photo with a fixed capture time and explicit offset, another with a different capture time and an unauthorized photo owned by the second owner. Record the visible source bytes, capture time, original asset ID and current native edits. Use only the generated fixture in ChatGPT. Keep the test account's scopes narrower than its available Immich permissions so authorization is exercised independently.
+
+| Gate | Pass evidence |
+|---|---|
+| Connect | An authenticated ChatGPT session can search the permitted fixture. Wrong owner, audience or client, revoked access and direct addressing of the unauthorized photo fail. |
+| Prepare | The chosen source matches the numbered selection. The authorized preview contains no GPS, private EXIF or embedded preview. A stale handle cannot disclose pixels. |
+| Edit and return | A native ChatGPT edit based on that preview reaches the pending SunHive session as an actual file without a picker. Record host, fixture, output digest, dimensions and observed handoff mode. A simulated attach, an externally supplied file and direct Immich access are separate evidence. |
+| Compare and approve | Inline view labels original and draft. Approval binds source, capture time, digest, optional stack and destination. A different output, changed source or expired review cannot write. |
+| Save and verify | `version_publish` produces a distinct asset. Readback matches approved bytes and the source capture instant, including a fixture whose local date differs from UTC. Lineage links the saved asset to the original after reconnect. The original bytes and native edits remain unchanged. If requested, the native stack has exactly the intended members and the original remains primary. |
+| Recover and show | Simulate disconnect after upload, duplicate and failed association. Reconcile state without repeating uncertain writes. The inline gallery labels a result as saved only after verification and exposes both permitted assets. |
+
+Record the revision and which gates ran, including any blocked client handoff. Keep production photos, identifiers and credentials out of fixtures and CI. Select the `inline-edit` focus for the combined Blacksmith development check after integration. An explicitly created `checks/workbench/inline-edit-<batch>` ref selects that focus when manual dispatch is unavailable. Run client-native visual acceptance separately from hosted automated checks.

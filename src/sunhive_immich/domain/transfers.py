@@ -1,6 +1,7 @@
 """Immutable receipts for private exports and verified remote copies."""
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import StrEnum
 from uuid import UUID
 
@@ -29,6 +30,22 @@ class Copy:
 class UploadResult:
     status: str
     copy: Copy | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class VersionPublication:
+    request: str
+    source: UUID
+    captured_at: datetime
+    source_preview_sha256: str
+    output_sha256: str
+    album: UUID | None
+
+
+@dataclass(frozen=True, slots=True)
+class VersionReceipt:
+    publication: VersionPublication
+    derived: UUID
 
 
 @dataclass(frozen=True, slots=True)

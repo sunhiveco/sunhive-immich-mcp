@@ -1,11 +1,14 @@
 """Exercise configured writes against the ephemeral loopback service only."""
 
+import asyncio
 import base64
 import hashlib
 import io
+from datetime import datetime
 from uuid import UUID
 
 from mcp.shared.memory import create_connected_server_and_client_session
+from mcp.types import ImageContent, TextContent
 from PIL import Image
 from runner import require_blacksmith
 
@@ -57,6 +60,26 @@ async def verify_writer(path, secret, image_id, asset):
     async with restricted_client(
         parent.port, parent.ca_file, secret, identity_only=False, writer=True
     ) as client:
+        before = await client.get(f"assets/{asset}/original")
+        before.raise_for_status()
+        before_metadata = await client.get(f"assets/{asset}")
+        before_metadata.raise_for_status()
+        source_time = datetime.fromisoformat(before_metadata.json()["fileCreatedAt"])
+
+        buffer = io.BytesIO()
+        Image.new("RGB", (103, 79), "royalblue").save(buffer, format="PNG")
+        client_output = buffer.getvalue()
+        reads = 0
+
+        async def fixture_attachment(actor, file_id, download_url):
+            nonlocal reads
+            require_blacksmith()
+            assert actor.owner == parent.owner
+            assert file_id == "generated-fixture-result"
+            assert download_url == "https://attachments.example.test/files/generated?token=fixture"
+            reads += 1
+            return client_output
+
         app = await writer_server(client, config, reviewer)
         async with create_connected_server_and_client_session(app) as session:
 
@@ -127,3 +150,96 @@ async def verify_writer(path, secret, image_id, asset):
                 assert status == expected, (status, expected)
             assert reviewer.calls == 9
             print("Verified reviewed upload, original verification and duplicate handling")
+
+        app = await writer_server(
+            client, config, reviewer, attachment=fixture_attachment, edit_only=True
+        )
+        async with create_connected_server_and_client_session(app) as session:
+            names = {tool.name for tool in (await session.list_tools()).tools}
+            assert {"search_photos", "edit_prepare", "edit_receive", "version_publish"} <= names
+            assert "operation_execute" not in names and "transfer_upload" not in names
+            forbidden = await session.call_tool("transfer_upload", {"handles": ["no-handle"]})
+            assert forbidden.isError
+            selected_reply = await session.call_tool("asset_lookup", {"asset_ids": [asset]})
+            assert not selected_reply.isError
+            derived_id = await verify_client_edit(
+                session,
+                selected_reply.structuredContent["sheet"],
+                asset,
+                source_time,
+                client_output,
+                reads=lambda: reads,
+            )
+            assert reviewer.calls == 11
+
+        restarted = await writer_server(
+            client, config, reviewer, attachment=fixture_attachment, edit_only=True
+        )
+        async with create_connected_server_and_client_session(restarted) as session:
+            receipt = await session.call_tool("version_source", {"derived": derived_id})
+            assert not receipt.isError
+            assert receipt.structuredContent["publication"]["source"] == asset
+        for _ in range(30):
+            derived = await client.get(f"assets/{derived_id}")
+            derived.raise_for_status()
+            if derived.json().get("hasMetadata") is True:
+                break
+            await asyncio.sleep(1)
+        else:
+            raise RuntimeError("Fixture version metadata indexing did not complete")
+        assert datetime.fromisoformat(derived.json()["fileCreatedAt"]) == source_time
+        original = await client.get(f"assets/{asset}/original")
+        original.raise_for_status()
+        assert original.content == before.content
+        print("Verified linked receipt after a new MCP session, capture time and original bytes")
+
+
+async def verify_client_edit(session, sheet, source, source_time, client_output, *, reads):
+    """Simulate a host attachment. The publishing and reads go through SunHive MCP."""
+    selection = {"sheet": sheet, "number": 1}
+    prepared = await session.call_tool("edit_prepare", selection)
+    assert not prepared.isError
+    assert any(isinstance(item, ImageContent) for item in prepared.content)
+    ticket = next(
+        item.text.removeprefix("Edit ticket: ")
+        for item in prepared.content
+        if isinstance(item, TextContent) and item.text.startswith("Edit ticket: ")
+    )
+    UUID(ticket)
+    arguments = {
+        "ticket": ticket,
+        "file": {
+            "file_id": "generated-fixture-result",
+            "download_url": "https://attachments.example.test/files/generated?token=fixture",
+        },
+    }
+    incoming = await session.call_tool("edit_receive", arguments)
+    assert not incoming.isError
+    version = incoming.structuredContent["version"]
+    assert (await session.call_tool("edit_receive", arguments)).isError and reads() == 1
+    compare = await session.call_tool("edit_compare", {**selection, "version": version})
+    assert (
+        not compare.isError and sum(isinstance(item, ImageContent) for item in compare.content) == 2
+    )
+    saved = await session.call_tool(
+        "version_publish", {**selection, "version": version, "kind": "client"}
+    )
+    assert not saved.isError
+    assert saved.structuredContent["status"] == "created", saved.structuredContent["status"]
+    copy = saved.structuredContent["copy"]
+    assert copy["source"] == source and copy["asset"] != source
+    assert copy["sha256"] == hashlib.sha256(client_output).hexdigest()
+    derived = copy["asset"]
+    receipt = await session.call_tool("version_source", {"derived": derived})
+    assert not receipt.isError
+    publication = receipt.structuredContent["publication"]
+    assert publication["source"] == source and publication["output_sha256"] == copy["sha256"]
+    assert datetime.fromisoformat(publication["captured_at"]) == source_time
+    original_and_edit = await session.call_tool("asset_lookup", {"asset_ids": [source, derived]})
+    assert not original_and_edit.isError
+    assert [item["id"] for item in original_and_edit.structuredContent["items"]] == [
+        source,
+        derived,
+    ]
+    print("Verified generated attachment through SunHive MCP prepare, compare, publish and lineage")
+    return derived

@@ -1,20 +1,27 @@
 import argparse
 import asyncio
 import sys
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
+from contextlib import AsyncExitStack
 from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import httpx
+import uvicorn
 from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
+from starlette.types import ASGIApp
 
 from sunhive_immich.adapters.archive import LocalArchive
 from sunhive_immich.adapters.catalog_tools import register_catalog
+from sunhive_immich.adapters.client_edit_tools import register_client_edits
 from sunhive_immich.adapters.credentials import read_private, read_secret
 from sunhive_immich.adapters.curation import register_curation
 from sunhive_immich.adapters.database.sqlite.link_receipts import LinkReceipts
 from sunhive_immich.adapters.database.sqlite.staging import UploadJournal
+from sunhive_immich.adapters.database.sqlite.version_lineage import VersionLineage
 from sunhive_immich.adapters.demo import Demo
 from sunhive_immich.adapters.export_store import PrivateExports
 from sunhive_immich.adapters.http_server import run_http
@@ -28,11 +35,13 @@ from sunhive_immich.adapters.organization import (
 )
 from sunhive_immich.adapters.organization_store import GeneratedStore
 from sunhive_immich.adapters.profile import PrefixProfile, Profile, WriterProfile
+from sunhive_immich.adapters.remote_http import Introspection, ProtectedResource, linked_browse_app
+from sunhive_immich.adapters.remote_profile import RemoteSettings
 from sunhive_immich.adapters.render import ContainerRenderer, Renderer
 from sunhive_immich.adapters.report_tools import register_reports
 from sunhive_immich.adapters.restricted import https_client, restricted_client, validate_host
 from sunhive_immich.adapters.transfer_tools import register_transfers
-from sunhive_immich.adapters.url_import import HttpsImport
+from sunhive_immich.adapters.url_import import HostAttachments, HttpsImport
 from sunhive_immich.adapters.v4.api import Api
 from sunhive_immich.adapters.v4.collections import Collections
 from sunhive_immich.adapters.v4.metadata import Metadata
@@ -40,6 +49,7 @@ from sunhive_immich.adapters.v4.reports import AccountReports
 from sunhive_immich.adapters.v4.transfers import V4Transfers
 from sunhive_immich.adapters.workbench import register_workbench
 from sunhive_immich.application.browse import Browse
+from sunhive_immich.application.client_gallery import ClientGallery
 from sunhive_immich.application.operations import Operations
 from sunhive_immich.application.organization import Organization
 from sunhive_immich.application.processing import Processor
@@ -50,6 +60,7 @@ from sunhive_immich.application.transfers import Transfers
 from sunhive_immich.application.versions import Versions
 from sunhive_immich.application.workbench import Workbench
 from sunhive_immich.application.writes import Writer
+from sunhive_immich.domain.client_edits import ClientEditSource
 from sunhive_immich.domain.operations import Actor, Refused
 from sunhive_immich.domain.photos import Scope, Unavailable
 from sunhive_immich.ports.operations import Reviewer
@@ -134,10 +145,100 @@ def profile_client(profile: Profile, *, photos: bool) -> httpx.AsyncClient:
     return restricted_client(profile.port, profile.ca_file, token, **options)
 
 
+async def remote_server(config: Path) -> None:
+    """Explicit TLS listener for linked browse or terminal-reviewed edit profiles."""
+    settings = RemoteSettings.parse(read_private(config))
+    if any(principal.writer for principal in settings.principals) and not sys.stdin.isatty():
+        raise Unavailable
+    edit_scopes = frozenset({"photo.edit", "photo.publish"})
+    resource = ProtectedResource(
+        settings.resource,
+        settings.issuer,
+        "photo.read",
+        settings.allowed_origins,
+        edit_scopes if any(principal.writer for principal in settings.principals) else frozenset(),
+    )
+    read_private(settings.tls_key_file)
+    profiles = [
+        (WriterProfile if principal.writer else Profile).parse(read_private(principal.profile))
+        for principal in settings.principals
+    ]
+    if len({profile.key_file for profile in profiles}) != len(profiles) or len(
+        {(p.host, p.port, p.owner) for p in profiles}
+    ) != len(profiles):
+        raise Unavailable
+
+    async with AsyncExitStack() as stack:
+        identity_client = await stack.enter_async_context(
+            httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=5)
+        )
+        verifier = Introspection(
+            identity_client,
+            settings.introspection_endpoint,
+            resource,
+            settings.introspection_client_id,
+            read_secret(settings.introspection_secret_file),
+        )
+        apps: dict[tuple[str, str], ASGIApp] = {}
+        required_scopes: dict[tuple[str, str], frozenset[str]] = {}
+        for principal, profile in zip(settings.principals, profiles, strict=True):
+            client = await stack.enter_async_context(profile_client(profile, photos=True))
+            key = (principal.subject, principal.client_id)
+            if isinstance(profile, WriterProfile):
+                app = await writer_server(client, profile, TerminalReviewer(), edit_only=True)
+                required_scopes[key] = edit_scopes
+            else:
+                policy = profile.photos
+                if policy is None or profile.allow_admin or profile.allowed_tools is not None:
+                    raise Unavailable
+                library = Immich(client)
+                await library.check()
+                browse = await Browse.pilot(
+                    library,
+                    ContainerRenderer(policy.renderer_image),
+                    profile.owner,
+                    policy.album,
+                    approved=policy.approved,
+                    excluded=policy.excluded_albums,
+                )
+                app = server(browse)
+            app.settings.json_response = True
+            app.settings.stateless_http = False
+            app.settings.max_request_body_size = 65_536
+            app.settings.session_idle_timeout = 300
+            app.settings.max_sessions = 8
+            app.settings.transport_security = TransportSecuritySettings(
+                allowed_hosts=[urlsplit(resource.resource).netloc],
+                allowed_origins=list(resource.allowed_origins),
+            )
+            apps[key] = app.streamable_http_app()
+            await stack.enter_async_context(app.session_manager.run())
+        guarded = linked_browse_app(resource, verifier, apps, required_scopes=required_scopes)
+        listener = uvicorn.Config(
+            guarded,
+            host="127.0.0.1",
+            port=settings.port,
+            ssl_certfile=str(settings.tls_cert_file),
+            ssl_keyfile=str(settings.tls_key_file),
+            ws="none",
+            proxy_headers=False,
+            access_log=False,
+            log_level="warning",
+            limit_concurrency=16,
+            timeout_graceful_shutdown=5,
+        )
+        await uvicorn.Server(listener).serve()
+
+
 async def writer_server(
-    client: httpx.AsyncClient, profile: WriterProfile, reviewer: Reviewer
+    client: httpx.AsyncClient,
+    profile: WriterProfile,
+    reviewer: Reviewer,
+    *,
+    attachment: Callable[[Actor, str, str], Awaitable[bytes]] | None = None,
+    edit_only: bool = False,
 ) -> FastMCP:
-    """Explicit account-wide profile. Never constructed on a pilot or HTTP path."""
+    """Explicit account-wide profile with an out-of-band reviewer."""
     policy = profile.writer
     if not policy.owned_library or profile.photos is not None or profile.allowed_tools is not None:
         raise Unavailable
@@ -169,6 +270,27 @@ async def writer_server(
     operations = Operations(actor, writer, reviewer)
     transfers = V4Transfers(api)
     exports = PrivateExports(policy.directory) if policy.directory is not None else None
+    can_upload = (
+        policy.uploads
+        and {"asset.upload", "asset.download"} <= api.scopes
+        and (not policy.album or "albumAsset.create" in api.scopes)
+    )
+    if attachment is None and policy.attachment_host and policy.attachment_path_prefix:
+        attachment = HostAttachments(policy.attachment_host, policy.attachment_path_prefix)
+    if edit_only and (
+        attachment is None
+        or not can_upload
+        or exports is None
+        or policy.archive_search
+        or policy.hidden_search
+        or policy.full_folders
+    ):
+        raise Unavailable
+    lineage = (
+        VersionLineage(policy.directory, actor.owner, profile.host or f"loopback:{profile.port}")
+        if attachment is not None and can_upload and policy.directory is not None
+        else None
+    )
     journal = (
         UploadJournal(policy.directory, actor.owner)
         if policy.durable_staging and policy.directory
@@ -188,6 +310,13 @@ async def writer_server(
 
     async def verify() -> None:
         await api.require(PILOT)
+
+    async def client_source(owner: Actor, source: UUID) -> ClientEditSource:
+        if owner != actor:
+            raise Unavailable
+        revision = await transfers.check_download(actor.owner, source)
+        captured_at = await transfers.capture_time(actor.owner, source)
+        return ClientEditSource(source, revision, captured_at)
 
     def bind(
         app: FastMCP,
@@ -210,6 +339,10 @@ async def writer_server(
         )
         register_operations(app, operations, writer=writer, scopes=api.scopes)
         if exports is not None:
+            gallery = None
+            if lineage is not None and attachment is not None:
+                gallery = ClientGallery(actor, current, reviewer, source=client_source)
+                register_client_edits(app, gallery, attachment)
             service = RemoteTransfers(
                 actor,
                 reviewer,
@@ -221,19 +354,39 @@ async def writer_server(
                 staging,
                 policy.album,
                 url_import=HttpsImport(policy.import_hosts) if policy.import_hosts else None,
+                lineage=lineage,
             )
             register_transfers(
                 app,
                 service,
-                uploads=policy.uploads
-                and {"asset.upload", "asset.download"} <= api.scopes
-                and (not policy.album or "albumAsset.create" in api.scopes),
+                uploads=can_upload,
                 downloads=policy.downloads and "asset.download" in api.scopes,
                 galleries=policy.downloads,
                 originals=policy.originals,
+                gallery=gallery,
             )
 
-    return server(browse, processor=processor, extensions=bind, writer_check=verify)
+    allowed = frozenset(
+        {
+            "search_photos",
+            "asset_lookup",
+            "asset_preview",
+            "asset_previews",
+            "asset_contact_sheet",
+            "edit_prepare",
+            "edit_receive",
+            "edit_compare",
+            "version_publish",
+            "version_source",
+        }
+    )
+    return server(
+        browse,
+        processor=processor,
+        extensions=bind,
+        writer_check=verify,
+        writer_tools=allowed if edit_only else None,
+    )
 
 
 async def writer_stdio(config: Path) -> None:
@@ -385,6 +538,9 @@ def main() -> None:
     )
     parser.add_argument("--config", type=Path, help="Absolute private pilot TOML path")
     parser.add_argument(
+        "--remote", action="store_true", help="Serve explicitly linked OAuth profiles over TLS"
+    )
+    parser.add_argument(
         "--photos", action="store_true", help="Enable explicitly approved pilot photos"
     )
     parser.add_argument(
@@ -412,6 +568,7 @@ def main() -> None:
             or args.config
             or args.photos
             or args.archive_dir
+            or args.remote
         ):
             parser.error("Offline profile checks cannot start a server")
         try:
@@ -420,6 +577,25 @@ def main() -> None:
             parser.error(
                 "Invalid, repeated or inaccessible profile. Check owner-only files and separate destinations and keys."
             )
+        return
+    if args.remote:
+        if (
+            args.http
+            or args.profile
+            or args.photos
+            or args.workbench
+            or args.archive_dir
+            or not args.config
+        ):
+            parser.error("--remote requires its own explicit --config")
+        try:
+            asyncio.run(remote_server(args.config))
+        except (Unavailable, Refused, OSError, ValueError, httpx.HTTPError):
+            print(
+                "Remote profile unavailable. Check OAuth, TLS and linked read-only profiles.",
+                file=sys.stderr,
+            )
+            raise SystemExit(1) from None
         return
     if args.workbench and (args.http or args.profile or args.config or args.photos):
         parser.error("The workbench accepts generated stdio data only")

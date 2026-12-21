@@ -10,7 +10,9 @@ from pydantic import Field
 
 from sunhive_immich.adapters.mcp.schemas import Handle, StrictNumber
 from sunhive_immich.adapters.mcp.staging import register_staging
+from sunhive_immich.application.client_gallery import ClientGallery
 from sunhive_immich.application.remote_transfers import RemoteTransfers
+from sunhive_immich.domain.photos import Unavailable
 from sunhive_immich.domain.transfers import MAX_FOLDER_ITEMS
 
 _WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True)
@@ -24,6 +26,7 @@ def register_transfers(
     downloads: bool,
     galleries: bool,
     originals: bool = False,
+    gallery: ClientGallery | None = None,
 ) -> None:
     if uploads:
         register_staging(
@@ -80,10 +83,28 @@ def register_transfers(
 
         @app.tool(annotations=_WRITE)
         async def version_publish(
-            sheet: Handle, number: StrictNumber, version: Handle
+            sheet: Handle,
+            number: StrictNumber,
+            version: Handle,
+            kind: Literal["recipe", "client"] = "recipe",
         ) -> dict[str, object]:
-            """Publish an approved draft preview as a separate JPEG. Preserve the original."""
+            """Publish a reviewed recipe or client draft as a new asset. Preserve the original."""
+            if kind == "client":
+                if gallery is None or service.lineage is None:
+                    raise Unavailable
+                return asdict(
+                    await service.publish_client(
+                        sheet, number, lambda: gallery.draft(sheet, number, version)
+                    )
+                )
             return asdict(await service.publish(sheet, number, version))
+
+    if service.lineage is not None:
+
+        @app.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
+        async def version_source(derived: UUID) -> dict[str, object]:
+            """Return the verified source and capture time of an authorized published version."""
+            return asdict(await service.lookup_client_version(derived))
 
     if downloads:
 
