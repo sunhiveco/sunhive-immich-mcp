@@ -1,8 +1,6 @@
 """Generated stdio tools only. Never register this module on a pilot."""
 
 import json
-from base64 import b64decode, b64encode
-from dataclasses import asdict
 from typing import Annotated
 from uuid import UUID
 
@@ -11,21 +9,9 @@ from mcp.types import ImageContent, ToolAnnotations
 from pydantic import Field
 
 from sunhive_immich.adapters.mcp.schemas import Handle, Number
-from sunhive_immich.application.transfers import Chunk
+from sunhive_immich.adapters.mcp.staging import LOCAL, encoded, register_staging
 from sunhive_immich.application.workbench import Workbench
 from sunhive_immich.domain.archive import History
-from sunhive_immich.domain.limits import BASE64_CHUNK_CHARS
-
-LOCAL = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
-
-
-def encoded(part: Chunk) -> dict[str, object]:
-    return {
-        "sha256": part.sha256,
-        "size": part.size,
-        "data": b64encode(part.data).decode(),
-        "next_offset": part.next_offset,
-    }
 
 
 def describe(history: History) -> dict[str, object]:
@@ -48,7 +34,7 @@ def describe(history: History) -> dict[str, object]:
 
 
 def register_workbench(app: FastMCP, read: ToolAnnotations, workbench: Workbench) -> None:
-    transfers = workbench.transfers
+    register_staging(app, workbench.transfers, read)
 
     @app.tool(annotations=LOCAL)
     async def version_save(sheet: Handle, number: Number, version: Handle) -> dict[str, object]:
@@ -98,33 +84,6 @@ def register_workbench(app: FastMCP, read: ToolAnnotations, workbench: Workbench
     async def processing_health() -> dict[str, object]:
         """Check this local worker with a generated image. No server queue access."""
         return {"scope": "local worker", "ready": await workbench.health()}
-
-    @app.tool(
-        annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False)
-    )
-    async def transfer_cancel(handle: Handle, dry_run: bool = True) -> dict[str, object]:
-        """Preview or discard one in-memory staging buffer. No filesystem access."""
-        if dry_run:
-            return {"discarded": False, **asdict(transfers.status(handle))}
-        return {"discarded": True, "bytes": transfers.cancel(handle)}
-
-    @app.tool(annotations=LOCAL)
-    async def transfer_begin(size: int, sha256: Handle) -> dict[str, object]:
-        """Begin or resume an in-memory verification transfer for a generated JPEG."""
-        key = transfers.begin(size, sha256)
-        return {"handle": key, **asdict(transfers.status(key))}
-
-    @app.tool(annotations=LOCAL)
-    async def transfer_chunk(
-        handle: Handle, offset: int, data: Annotated[str, Field(max_length=BASE64_CHUNK_CHARS)]
-    ) -> dict[str, object]:
-        """Stage one base64 chunk in memory. Repeating identical bytes is safe."""
-        return asdict(transfers.append(handle, offset, b64decode(data, validate=True)))
-
-    @app.tool(annotations=read)
-    async def transfer_status(handle: Handle) -> dict[str, object]:
-        """Report acknowledged bytes. Handles expire in five minutes."""
-        return asdict(transfers.status(handle))
 
     @app.tool(annotations=LOCAL)
     async def transfer_finish(

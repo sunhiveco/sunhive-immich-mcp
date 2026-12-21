@@ -1,5 +1,7 @@
 # Tool contracts
 
+For the experimental local writer see [operations and configuration](WRITER.md), [insights](INSIGHTS.md), [metadata](METADATA.md), [collections](COLLECTIONS.md) and [transfers](TRANSFERS.md).
+
 The [local pilot](PILOT.md) starts in identity mode. Call `auth_whoami` with `{}` to inspect a key without opening the photo library. Call `auth_verify_identity` with `{}` for strict verification.
 
 The diagnostic reports the sorted permissions, distinct count, missing and extra grants, all-access flag, creation and update timestamps, account match, administrator role, profile opt-in and pilot eligibility. Unknown account fields are null without user.read or all. The update timestamp does not indicate last use. The all grant covers every permission and fails the exact-match policy. Invalid keys and inaccessible endpoints return a redacted error.

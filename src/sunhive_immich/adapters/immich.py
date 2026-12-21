@@ -1,6 +1,5 @@
 """Explicit v4 read routes. The caller supplies an origin-bound transport."""
 
-import asyncio
 from datetime import datetime
 from pathlib import PurePosixPath
 from typing import Annotated, TypeVar
@@ -9,6 +8,7 @@ from uuid import UUID
 import httpx
 from pydantic import AwareDatetime, BaseModel, Field, StrictBool, TypeAdapter, ValidationError
 
+from sunhive_immich.adapters.v4.http import IMAGES, JSON, response_bytes
 from sunhive_immich.adapters.v4_search import request
 from sunhive_immich.domain.access import Access, Read
 from sunhive_immich.domain.photos import Asset, Label, Page, Query, Unavailable
@@ -151,36 +151,14 @@ class Immich:
         image: bool = False,
         limit: int = 512_000,
     ) -> bytes:
-        try:
-            async with (
-                asyncio.timeout(10),
-                self.client.stream(
-                    "POST" if body else "GET",
-                    path,
-                    json=body,
-                    follow_redirects=False,
-                    headers={"Accept-Encoding": "identity"},
-                    timeout=6.0,
-                ) as response,
-            ):
-                media = response.headers.get("content-type", "").split(";")[0]
-                allowed = (
-                    {"image/jpeg", "image/png", "image/webp"} if image else {"application/json"}
-                )
-                if (
-                    response.status_code != 200
-                    or media not in allowed
-                    or response.headers.get("content-encoding", "identity") != "identity"
-                ):
-                    raise Unavailable
-                data = bytearray()
-                async for chunk in response.aiter_bytes(chunk_size=65536):
-                    if len(data) + len(chunk) > limit:
-                        raise Unavailable
-                    data.extend(chunk)
-                return bytes(data)
-        except (httpx.HTTPError, TimeoutError):
-            raise Unavailable from None
+        return await response_bytes(
+            self.client,
+            "POST" if body else "GET",
+            path,
+            json=body,
+            limit=limit,
+            types=IMAGES if image else JSON,
+        )
 
     async def _get(self, path: str, model: type[T], body: dict[str, object] | None = None) -> T:
         try:

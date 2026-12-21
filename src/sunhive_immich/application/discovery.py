@@ -91,6 +91,17 @@ def _bytes(asset: Asset) -> int:
     return max(0, asset.size or 0)
 
 
+def largest(
+    items: list[Asset], *, minimum_bytes: int = 0, limit: int = 5
+) -> list[dict[str, object]]:
+    """Rank known sizes with a deterministic order for equal-size assets."""
+    if minimum_bytes < 0 or not 1 <= limit <= 25:
+        raise Unavailable
+    eligible = (a for a in _distinct(items) if a.size is not None and a.size >= minimum_bytes)
+    ranked = sorted(eligible, key=lambda a: (-_bytes(a), str(a.id)))
+    return [{"id": str(a.id), "bytes": _bytes(a)} for a in ranked[:limit]]
+
+
 def summarize(items: list[Asset], on_day: date | None = None) -> dict[str, object]:
     """Aggregate selection-local activity using the supplied capture date offsets.
 
@@ -101,7 +112,6 @@ def summarize(items: list[Asset], on_day: date | None = None) -> dict[str, objec
     ids = {a.id for a in assets}
     days = Counter(a.taken.date().isoformat() for a in assets)
     known = [a for a in assets if a.size is not None and a.size >= 0]
-    largest = sorted(known, key=lambda a: (-_bytes(a), str(a.id)))[:5]
     duplicates = _groups(assets, duplicates=True)
     busiest = max(days.values(), default=0)
     memories: list[str] = []
@@ -128,7 +138,7 @@ def summarize(items: list[Asset], on_day: date | None = None) -> dict[str, objec
         "cameras": dict(Counter(a.model for a in assets if a.model)),
         "known_bytes": sum(map(_bytes, known)),
         "unknown_sizes": len(assets) - len(known),
-        "largest": [{"id": str(a.id), "bytes": _bytes(a)} for a in largest],
+        "largest": largest(known),
         "duplicate_groups": [[str(a.id) for a in group] for group in duplicates],
         "potential_savings_bytes": sum(
             sum(map(_bytes, group)) - max(map(_bytes, group)) for group in duplicates

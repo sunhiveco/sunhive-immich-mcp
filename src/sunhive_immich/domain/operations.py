@@ -8,6 +8,7 @@ APPROVAL_SECONDS = 120
 
 
 class Action(StrEnum):
+    REMOTE = "immich_write"
     RENAME_ALBUM = "rename_album"
     FAVORITE = "favorite"
     ORGANIZE = "organize"

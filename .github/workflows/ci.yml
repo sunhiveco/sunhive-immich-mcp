@@ -11,7 +11,7 @@ on:
         description: Focus for the combined development branch
         type: choice
         required: true
-        options: [workbench, access, operations, processing, discovery, transport]
+        options: [writer, workbench, access, operations, processing, discovery, transport]
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.focus || github.event_name }}
   cancel-in-progress: false
@@ -46,9 +46,10 @@ jobs:
       - name: Check boundaries and selected behavior
         if: github.event_name != 'release'
         env:
-          FOCUS: ${{ github.event_name == 'push' && 'workbench' || inputs.focus }}
+          FOCUS: ${{ startsWith(github.ref, 'refs/heads/checks/workbench/writer-') && 'writer' || github.event_name == 'push' && 'workbench' || inputs.focus }}
         run: |
           case "$FOCUS" in
+            writer) set -- tests/test_{writer,writer_batch,metadata,collections,insights,remote_transfers,organization,operations,registry,restricted,pilot,workbench,read_contract,discovery}.py ;;
             workbench) set -- tests/test_{workbench,organization,archive,operations,processing,curation,enhancement,disposable_transfer,pilot,registry,stdio}.py ;;
             access) set -- tests/test_{pilot,policy,registry,restricted}.py ;;
             operations) set -- tests/test_{operations,organization,workbench}.py ;;

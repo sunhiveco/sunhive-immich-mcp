@@ -17,12 +17,20 @@ ALLOWED = {
 }
 # Explicit internal implementation edges. No other adapter may wire providers.
 INTERNAL = {
-    "immich": {"v4_search"},
+    "immich": {"v4_search", "v4.http"},
     "archive": {"database.sqlite.archive"},
     "database.sqlite.archive": {"database.sqlite._schema"},
     "mcp_server": {"mcp.schemas"},
     "curation": {"mcp.schemas"},
-    "workbench": {"mcp.schemas"},
+    "workbench": {"mcp.schemas", "mcp.staging"},
+    "mcp.staging": {"mcp.schemas"},
+    "transfer_tools": {"mcp.staging", "mcp.schemas"},
+    "insights_tools": {"mcp.schemas"},
+    "v4.api": {"v4.http"},
+    "v4.transfers": {"v4.api"},
+    "v4.metadata": {"v4.api", "v4.metadata_groups"},
+    "v4.metadata_groups": {"v4.api"},
+    "v4.collections": {"v4.api", "v4_search"},
 }
 SQL = re.compile(
     r"\b(?:select\s+.+?\s+from|insert\s+(?:or\s+replace\s+)?into|update\s+\w+\s+set|delete\s+from|create\s+(?:table|index)|pragma\s+\w+|begin\s+immediate)\b",

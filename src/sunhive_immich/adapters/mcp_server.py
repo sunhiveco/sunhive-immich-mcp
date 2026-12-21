@@ -127,17 +127,47 @@ class CapabilityMCP(RedactedMCP):
                 raise
 
 
+class WriterMCP(RedactedMCP):
+    """One serialized stdio actor. Never cache permission decisions for authorization."""
+
+    def __init__(self, verify: Callable[[], Awaitable[None]]):
+        self._verify = verify
+        self._lock = asyncio.Lock()
+        super().__init__("SunHive Immich (reviewed writer)", log_level="ERROR")
+
+    async def list_tools(self) -> list[MCPTool]:
+        await self._verify()
+        return await super().list_tools()
+
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any]
+    ) -> Sequence[ContentBlock] | dict[str, Any]:
+        async with self._lock:
+            try:
+                await self._verify()
+                result = await super().call_tool(name, arguments)
+                await self._verify()
+                return result
+            except Exception:
+                raise ValueError(
+                    "Writer unavailable. Recheck access and reconcile any pending change before retrying."
+                ) from None
+
+
 def server(
     browse: Browse,
     *,
     processor: Processor | None = None,
     registry: Registry | None = None,
     extensions: Extensions | None = None,
+    writer_check: Callable[[], Awaitable[None]] | None = None,
 ) -> FastMCP:
     live = browse.scope.approved_assets is not None
     if extensions is not None and (live or processor is None or registry is not None):
         raise Unavailable
-    read = READ.model_copy(update={"openWorldHint": live})
+    if writer_check is not None and extensions is None:
+        raise Unavailable
+    read = READ.model_copy(update={"openWorldHint": live or writer_check is not None})
     limit = asyncio.Semaphore(2)
     sessions: WeakKeyDictionary[object, Browse] = WeakKeyDictionary()
     app: RedactedMCP
@@ -157,6 +187,8 @@ def server(
         async def auth_capabilities() -> dict[str, object]:
             """List allowed and unavailable read tools and explain the effective restrictions."""
             return dynamic.explain()
+    elif writer_check is not None:
+        app = WriterMCP(writer_check)
     else:
         app = RedactedMCP(
             "SunHive Immich MCP (pilot)" if live else "SunHive Immich MCP (synthetic)",
@@ -231,7 +263,9 @@ def server(
         """Report available capabilities. No server-wide job counts or indexing totals."""
         async with bounded():
             return {
-                "source": "restricted"
+                "source": "owned library"
+                if writer_check is not None
+                else "restricted"
                 if current().scope.approved_assets is not None
                 else "synthetic",
                 "contract": "4.0.0",

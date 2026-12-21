@@ -161,6 +161,16 @@ class Browse:
                 raise Unavailable
             cursor = previous.cursor
         visible, token = await self._page(query, cursor)
+        return self._remember(visible, query, token)
+
+    async def lookup(self, ids: tuple[UUID, ...]) -> dict[str, object]:
+        """Create an ordered, non-pageable sheet only after verifying every requested ID."""
+        if not 1 <= len(ids) <= 12 or len(set(ids)) != len(ids) or any(not i.int for i in ids):
+            raise Unavailable
+        visible = [await self._require(uid) for uid in ids]
+        return self._remember(visible, Query(limit=len(ids)), None)
+
+    def _remember(self, visible: list[Asset], query: Query, token: str | None) -> dict[str, object]:
         key = token_urlsafe(18)
         self.pages[key] = Selection(tuple(a.id for a in visible), query, token, monotonic() + 300)
         if len(self.pages) > 32:
@@ -175,22 +185,31 @@ class Browse:
             ],
         }
 
-    async def count(self, query: Query) -> dict[str, object]:
-        """Only report exact counts when all result pages were visited."""
-        if query.random:
+    async def scan(self, query: Query, pages: int = 4) -> tuple[list[Asset], bool]:
+        """Share bounded traversal between counts and reports without evicting search sheets."""
+        if query.random or type(pages) is not int or not 1 <= pages <= 4:
             raise Unavailable
         query = replace(query, limit=25)
-        seen: set[UUID] = set()
+        seen: dict[UUID, Asset] = {}
         cursors: set[str] = set()
         cursor = None
-        for _ in range(4):
+        for _ in range(pages):
             items, cursor = await self._page(query, cursor)
-            seen.update(item.id for item in items)
+            if len(items) > query.limit:
+                raise Unavailable
+            seen.update((item.id, item) for item in items)
             if not cursor:
-                return {"count": len(seen), "complete": True}
+                return list(seen.values()), True
             if cursor in cursors:
                 raise Unavailable
             cursors.add(cursor)
+        return list(seen.values()), False
+
+    async def count(self, query: Query) -> dict[str, object]:
+        """Only report exact counts when all result pages were visited."""
+        seen, complete = await self.scan(query)
+        if complete:
+            return {"count": len(seen), "complete": True}
         return {
             "count": len(seen),
             "complete": False,

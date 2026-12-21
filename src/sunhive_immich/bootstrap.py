@@ -10,28 +10,43 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
 from sunhive_immich.adapters.archive import LocalArchive
+from sunhive_immich.adapters.catalog_tools import register_catalog
 from sunhive_immich.adapters.credentials import read_private, read_secret
 from sunhive_immich.adapters.curation import register_curation
 from sunhive_immich.adapters.demo import Demo
+from sunhive_immich.adapters.export_store import PrivateExports
 from sunhive_immich.adapters.http_server import run_http
-from sunhive_immich.adapters.immich import Immich
+from sunhive_immich.adapters.immich import PILOT, Immich
+from sunhive_immich.adapters.insights_tools import register_insights
 from sunhive_immich.adapters.mcp_server import Bounded, identity_server, server
-from sunhive_immich.adapters.organization import TerminalReviewer, register_organization
+from sunhive_immich.adapters.organization import (
+    TerminalReviewer,
+    register_operations,
+    register_organization,
+)
 from sunhive_immich.adapters.organization_store import GeneratedStore
-from sunhive_immich.adapters.profile import Profile
+from sunhive_immich.adapters.profile import Profile, WriterProfile
 from sunhive_immich.adapters.render import ContainerRenderer, Renderer
 from sunhive_immich.adapters.restricted import https_client, restricted_client, validate_host
+from sunhive_immich.adapters.transfer_tools import register_transfers
+from sunhive_immich.adapters.v4.api import Api
+from sunhive_immich.adapters.v4.collections import Collections
+from sunhive_immich.adapters.v4.metadata import Metadata
+from sunhive_immich.adapters.v4.transfers import V4Transfers
 from sunhive_immich.adapters.workbench import register_workbench
 from sunhive_immich.application.browse import Browse
 from sunhive_immich.application.operations import Operations
 from sunhive_immich.application.organization import Organization
 from sunhive_immich.application.processing import Processor
 from sunhive_immich.application.registry import NAMES, Registry
+from sunhive_immich.application.remote_transfers import RemoteTransfers
 from sunhive_immich.application.transfers import Transfers
 from sunhive_immich.application.versions import Versions
 from sunhive_immich.application.workbench import Workbench
-from sunhive_immich.domain.operations import Actor
+from sunhive_immich.application.writes import Writer
+from sunhive_immich.domain.operations import Actor, Refused
 from sunhive_immich.domain.photos import Scope, Unavailable
+from sunhive_immich.ports.operations import Reviewer
 
 
 async def verify_pilot_identity(
@@ -55,7 +70,11 @@ def offline_profiles(paths: list[Path]) -> list[dict[str, object]]:
     destinations: set[tuple[str | None, int | None, UUID]] = set()
     keys: set[Path] = set()
     for index, path in enumerate(paths, 1):
-        profile = Profile.parse(read_private(path))
+        raw = read_private(path)
+        try:
+            profile = Profile.parse(raw)
+        except Unavailable:
+            profile = WriterProfile.parse(raw)
         destination = (profile.host, profile.port, profile.owner)
         if destination in destinations or profile.key_file in keys:
             raise Unavailable
@@ -88,9 +107,97 @@ def offline_profiles(paths: list[Path]) -> list[dict[str, object]]:
                 "reviewed_assets": len(policy.approved) if policy else 0,
                 "requires_capability_mode": profile.allowed_tools is not None,
                 "online_verified": False,
+                "writer": isinstance(profile, WriterProfile),
             }
         )
     return reports
+
+
+def profile_client(profile: Profile, *, photos: bool) -> httpx.AsyncClient:
+    token = read_secret(profile.key_file)
+    options = {"identity_only": not photos}
+    if isinstance(profile, WriterProfile):
+        options["writer"] = True
+    if profile.host is not None:
+        return https_client(profile.host, token, **options)
+    if profile.port is None or profile.ca_file is None:
+        raise Unavailable
+    return restricted_client(profile.port, profile.ca_file, token, **options)
+
+
+async def writer_server(
+    client: httpx.AsyncClient, profile: WriterProfile, reviewer: Reviewer
+) -> FastMCP:
+    """Explicit account-wide profile. Never constructed on a pilot or HTTP path."""
+    policy = profile.writer
+    if not policy.owned_library or profile.photos is not None or profile.allowed_tools is not None:
+        raise Unavailable
+    library = Immich(client, allow_admin=profile.allow_admin)
+    expected = await library.access()
+    api = Api(client, profile.owner, library.access, expected, allow_admin=profile.allow_admin)
+    if not PILOT <= api.scopes:
+        raise Unavailable
+    if api.admin:
+        print(
+            "Administrator account enabled. Writes still require individual key grants and approval.",
+            file=sys.stderr,
+        )
+    actor = Actor(profile.owner, uuid4())
+    renderer = ContainerRenderer(policy.renderer_image)
+    processor = Processor(renderer)
+    collections = Collections(api)
+    writer = Writer(actor, (Metadata(api), collections), policy.actions, api.require)
+    operations = Operations(actor, writer, reviewer)
+    transfers = V4Transfers(api)
+    exports = PrivateExports(policy.directory) if policy.directory is not None else None
+    staging = Transfers()
+    browse = Browse(library, renderer, Scope(actor.owner))
+
+    async def verify() -> None:
+        await api.require(PILOT)
+
+    def bind(
+        app: FastMCP,
+        current: Callable[[], Browse],
+        bounded: Bounded,
+        read: ToolAnnotations,
+        drafts: Callable[[], Versions],
+    ) -> None:
+        register_curation(app, current, bounded, read)
+        register_catalog(app, collections)
+        register_insights(app, current, bounded, read)
+        register_operations(app, operations, writer=writer, scopes=api.scopes)
+        if exports is not None:
+            service = RemoteTransfers(
+                actor,
+                reviewer,
+                transfers,
+                exports,
+                current,
+                drafts,
+                processor,
+                staging,
+                policy.album,
+            )
+            register_transfers(
+                app,
+                service,
+                uploads=policy.uploads
+                and {"asset.upload", "asset.download"} <= api.scopes
+                and (not policy.album or "albumAsset.create" in api.scopes),
+                downloads=policy.downloads and "asset.download" in api.scopes,
+                galleries=policy.downloads,
+                originals=policy.originals,
+            )
+
+    return server(browse, processor=processor, extensions=bind, writer_check=verify)
+
+
+async def writer_stdio(config: Path) -> None:
+    profile = WriterProfile.parse(read_private(config))
+    async with profile_client(profile, photos=True) as client:
+        app = await writer_server(client, profile, TerminalReviewer())
+        await app.run_stdio_async()
 
 
 async def pilot(config: Path, *, photos: bool = False, capabilities: bool = False) -> None:
@@ -100,13 +207,7 @@ async def pilot(config: Path, *, photos: bool = False, capabilities: bool = Fals
     policy = profile.photos if photos else None
     if photos and policy is None:
         raise Unavailable
-    token = read_secret(profile.key_file)
-    if profile.host is not None:
-        client = https_client(profile.host, token, identity_only=not photos)
-    else:
-        if profile.port is None or profile.ca_file is None:
-            raise Unavailable
-        client = restricted_client(profile.port, profile.ca_file, token, identity_only=not photos)
+    client = profile_client(profile, photos=photos)
     async with client:
         library = Immich(client, allow_admin=profile.allow_admin)
         if profile.allow_admin:
@@ -224,7 +325,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--profile",
-        choices=["pilot", "capabilities"],
+        choices=["pilot", "capabilities", "writer"],
         help="Use the restricted local stdio profile",
     )
     parser.add_argument("--config", type=Path, help="Absolute private pilot TOML path")
@@ -271,20 +372,25 @@ def main() -> None:
         parser.error("An archive requires --workbench")
     if args.profile:
         if args.http:
-            parser.error("The pilot supports stdio only")
+            parser.error("Immich profiles support stdio only")
         path = args.config or Path.home() / ".config" / "sunhive-immich-mcp" / "config.toml"
         try:
+            if args.profile == "writer":
+                if not args.photos or args.config is None:
+                    parser.error("Writer requires --photos and an explicit --config")
+                asyncio.run(writer_stdio(path))
+                return
             asyncio.run(
                 pilot(path, photos=args.photos, capabilities=args.profile == "capabilities")
             )
-        except (Unavailable, OSError, ValueError, httpx.HTTPError):
+        except (Unavailable, Refused, OSError, ValueError, httpx.HTTPError):
             print(
-                "Pilot unavailable. Check local policy, TLS and account permissions.",
+                "Profile unavailable. Check local policy, TLS and account permissions.",
                 file=sys.stderr,
             )
             raise SystemExit(1) from None
     elif args.config or args.photos:
-        parser.error("Explicit --profile pilot required")
+        parser.error("Explicit --profile required")
     else:
         asyncio.run(run(args.http, workbench=args.workbench, archive_dir=args.archive_dir))
 

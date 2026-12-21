@@ -107,7 +107,7 @@ class Transfers:
         return len(item.data)
 
 
-def gallery(selections: list[tuple[int, bytes]]) -> bytes:
+def gallery(selections: list[tuple[int, bytes]], *, generated: bool = True) -> bytes:
     """Stable ZIP content for paged demo downloads. No host paths or raw metadata."""
     import io
     import json
@@ -136,6 +136,12 @@ def gallery(selections: list[tuple[int, bytes]]) -> bytes:
             )
         bundle.writestr(
             ZipInfo("manifest.json"),
-            json.dumps({"source": "synthetic previews", "items": rows}, sort_keys=True),
+            json.dumps(
+                {
+                    "source": "synthetic previews" if generated else "authorized previews",
+                    "items": rows,
+                },
+                sort_keys=True,
+            ),
         )
     return output.getvalue()

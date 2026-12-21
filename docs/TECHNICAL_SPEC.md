@@ -1,5 +1,7 @@
 # Editing and version management
 
+The [local writer](WRITER.md) adds a separate account-wide stdio profile. Its current limits and terminal review procedure apply to all experimental remote operations. Persistent reconciliation and full-resolution version management below remain design goals.
+
 The [tool contracts](MCP_TOOLS.md) define what clients can call today. The [roadmap](ROADMAP.md) separates draft previews from persistent writes. This specification covers both.
 
 ## Tool names and ownership
