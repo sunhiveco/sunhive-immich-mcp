@@ -62,9 +62,6 @@ jobs:
           npx --yes --package=node@24.22.1 --package=@modelcontextprotocol/inspector@2.20.0 mcp-inspector --cli "$PWD/.venv/bin/sunhive-immich-mcp" --method tools/call --tool-name search_photos --tool-arg text=sunset > "$RUNNER_TEMP/result.json"
           grep -q sheet "$RUNNER_TEMP/result.json"
   smoke:
-    permissions:
-      contents: read
-      packages: read
     name: Disposable smoke ${{ matrix.mode }}
     if: startsWith(github.ref, 'refs/heads/checks/workbench/writer-') || github.event_name == 'release' || inputs.focus == 'offline' || inputs.focus == 'ml'
     strategy:
@@ -94,19 +91,17 @@ jobs:
         run: |
           echo "COMPOSE_FILE=tests/integration/compose.yml:tests/integration/ml.yml" >> "$GITHUB_ENV"
           echo "TEST_ML=1" >> "$GITHUB_ENV"
-      - name: Fetch public fixture images with read-only package access
-        env:
-          PACKAGE_TOKEN: ${{ github.token }}
+      - name: Fetch missing public fixture images one at a time
         run: |
-          export DOCKER_CONFIG="$(mktemp -d)"
-          trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
-          printf '%s' "$PACKAGE_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          unset PACKAGE_TOKEN
-          for delay in 2 8 20; do
-            docker compose --parallel 1 pull --policy missing --quiet && exit 0
-            sleep "$delay"
-          done
-          docker compose --parallel 1 pull --policy missing --quiet
+          docker compose config --images > "$RUNNER_TEMP/fixture-images"
+          while IFS= read -r image; do
+            if docker image inspect "$image" > /dev/null 2>&1; then continue; fi
+            for delay in 5 15 35 65 90; do
+              if docker pull --quiet "$image"; then break; fi
+              sleep "$delay"
+            done
+            docker image inspect "$image" > /dev/null 2>&1 || docker pull --quiet "$image"
+          done < "$RUNNER_TEMP/fixture-images"
       - name: Start and verify Immich v4 and PostgreSQL 19
         run: |
           docker compose up -d --pull never --wait --wait-timeout 360

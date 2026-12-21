@@ -10,4 +10,4 @@ The CI setup script creates two users, generated JPEGs, a shared album, a privat
 
 On failure inspect the workflow step, service states and failing route. Avoid logging HTTP bodies, environment dumps, full Compose configuration or authentication headers. A failed image pull or startup blocks integration acceptance even when offline tests pass.
 
-The disposable smoke job pulls images serially with bounded retries. Only the registry step receives the temporary workflow token with package read access. Its Docker configuration is removed before the fixture starts. Compose uses the downloaded images without a second pull.
+The disposable smoke job fetches missing public images individually with bounded backoff. No registry credentials are required. Compose uses the downloaded images without a second pull.
