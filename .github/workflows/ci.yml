@@ -49,7 +49,7 @@ jobs:
           FOCUS: ${{ startsWith(github.ref, 'refs/heads/checks/workbench/writer-') && 'writer' || github.event_name == 'push' && 'workbench' || inputs.focus }}
         run: |
           case "$FOCUS" in
-            writer) set -- tests/test_{writer,writer_batch,metadata,collections,insights,remote_transfers,organization,operations,registry,restricted,pilot,workbench,read_contract,discovery}.py ;;
+            writer) set -- tests/test_{writer,writer_batch,reports,render,archive,metadata,collections,insights,remote_transfers,organization,operations,registry,restricted,pilot,workbench,read_contract,discovery}.py ;;
             workbench) set -- tests/test_{workbench,organization,archive,operations,processing,curation,enhancement,disposable_transfer,pilot,registry,stdio}.py ;;
             access) set -- tests/test_{pilot,policy,registry,restricted}.py ;;
             operations) set -- tests/test_{operations,organization,workbench}.py ;;

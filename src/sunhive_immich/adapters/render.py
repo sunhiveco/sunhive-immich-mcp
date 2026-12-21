@@ -28,10 +28,12 @@ if __name__ == "__main__" and not __package__:
 
 from sunhive_immich.domain.limits import PREVIEW_BYTES
 from sunhive_immich.domain.photos import Unavailable
-from sunhive_immich.domain.processing import COMPOSITIONS, PRESETS, Composition, EditRecipe
+from sunhive_immich.domain.processing import COMPOSITIONS, PRESETS, Composition, EditRecipe, Grid
 
 # The wire header carries clockwise quarter turns and a preset index.
 _EDIT = struct.Struct(">HBBBBBbbbBbB4B")
+_EXPORT = struct.Struct(">BHB")
+_GRID = struct.Struct(">BHQ")
 _MAX_PROFILE = 512_000
 _BACKGROUND = "#142233"
 
@@ -74,6 +76,17 @@ class Renderer:
         )
         payload = header + len(jpeg).to_bytes(4) + jpeg
         return await self._jpeg("edit", payload)
+
+    async def export(self, jpeg: bytes, *, webp: bool, edge: int, quality: int) -> bytes:
+        header = _EXPORT.pack(webp, edge, quality)
+        output = await self._run("export", header + len(jpeg).to_bytes(4) + jpeg)
+        if not (
+            output[:4] == b"RIFF" and output[8:12] == b"WEBP"
+            if webp
+            else output.startswith(b"\xff\xd8")
+        ):
+            raise Unavailable
+        return output
 
     async def compose(self, jpegs: list[bytes], mode: "Composition") -> bytes:
         if (
@@ -127,17 +140,36 @@ class Renderer:
         except (TimeoutError, OSError, subprocess.SubprocessError):
             raise Unavailable from None
 
-    def render(self, frames: list[bytes], *, sheet: bool = False, thumbnail: bool = False) -> bytes:
-        if (sheet and thumbnail) or not 1 <= len(frames) <= (25 if sheet else 1):
+    def render(
+        self,
+        frames: list[bytes],
+        *,
+        sheet: bool = False,
+        thumbnail: bool = False,
+        grid: Grid | None = None,
+    ) -> bytes:
+        if grid is not None and (not sheet or not isinstance(grid, Grid)):
+            raise Unavailable
+        if (sheet and thumbnail) or not 1 <= len(frames) <= (50 if grid else 25 if sheet else 1):
             raise Unavailable
         limit = 300_000 if sheet or thumbnail else 4_000_000
         if any(not 0 < len(frame) <= limit for frame in frames):
             raise Unavailable
         # Only framed bytes cross the process boundary. No file paths, tokens or pickle.
         payload = b"".join(len(frame).to_bytes(4) + frame for frame in frames)
+        if grid:
+            payload = _GRID.pack(grid.columns, grid.tile, grid.videos) + payload
         try:
             result = subprocess.run(
-                self._command("sheet" if sheet else "thumbnail" if thumbnail else "preview"),
+                self._command(
+                    "grid"
+                    if grid
+                    else "sheet"
+                    if sheet
+                    else "thumbnail"
+                    if thumbnail
+                    else "preview"
+                ),
                 input=payload,
                 env={},
                 stderr=subprocess.DEVNULL,
@@ -189,7 +221,7 @@ class ContainerRenderer(Renderer):
         ]
 
 
-def _decode(frame: bytes, sheet: bool, thumbnail: bool = False) -> Image.Image:
+def _decode(frame: bytes, sheet: bool, thumbnail: bool = False, tile: int = 0) -> Image.Image:
     # Pillow can reduce a 16-bit RGB PNG to 8-bit before exposing its mode.
     if frame.startswith(b"\x89PNG\r\n\x1a\n") and (frame[24] > 8 or b"cICP" in frame):
         raise ValueError
@@ -221,22 +253,33 @@ def _decode(frame: bytes, sheet: bool, thumbnail: bool = False) -> Image.Image:
         photo = Image.new("RGB", oriented.size, _BACKGROUND)
         photo.paste(rgb, mask=rgba.getchannel("A"))
         edge = 320 if thumbnail else 1024
-        photo.thumbnail((232, 166) if sheet else (edge, edge))
+        photo.thumbnail((tile - 8, tile - 8) if tile else (232, 166) if sheet else (edge, edge))
         return photo
 
 
-def _render(frames: list[bytes], sheet: bool, thumbnail: bool) -> bytes:
+def _render(frames: list[bytes], sheet: bool, thumbnail: bool, grid: Grid | None = None) -> bytes:
     if sheet:
-        columns = min(5, len(frames))
-        size = (columns * 240, ceil(len(frames) / columns) * 204)
+        cols = (grid.columns or ceil(sqrt(len(frames)))) if grid else 5
+        columns = min(cols, len(frames))
+        width, height = (grid.tile, grid.tile + 30) if grid else (240, 204)
+        size = (columns * width, ceil(len(frames) / columns) * height)
         output = Image.new("RGB", size, _BACKGROUND)
         draw = ImageDraw.Draw(output)
         font = ImageFont.load_default(size=18)
         for i, frame in enumerate(frames):
-            photo = _decode(frame, True)
-            x, y = (i % columns) * 240, (i // columns) * 204
-            output.paste(photo, (x + (240 - photo.width) // 2, y + (174 - photo.height) // 2))
-            draw.text((x + 120, y + 186), f"{i + 1:02}", font=font, anchor="mm", fill="white")
+            photo = _decode(frame, True, tile=grid.tile if grid else 0)
+            x, y = (i % columns) * width, (i // columns) * height
+            output.paste(
+                photo, (x + (width - photo.width) // 2, y + (height - 30 - photo.height) // 2)
+            )
+            badge = " VID" if grid and grid.videos & (1 << i) else ""
+            draw.text(
+                (x + width // 2, y + height - 18),
+                f"{i + 1:02}{badge}",
+                font=font,
+                anchor="mm",
+                fill="white",
+            )
     else:
         output = _decode(frames[0], False, thumbnail)
     return _encode(output)
@@ -489,10 +532,12 @@ def _worker() -> None:
             raise ValueError
         sys.stdout.buffer.write(b"ok")
         return
-    if mode not in ("sheet", "thumbnail", "preview", "edit", *COMPOSITIONS):
+    if mode not in ("grid", "export", "sheet", "thumbnail", "preview", "edit", *COMPOSITIONS):
         raise ValueError
     recipe = sys.stdin.buffer.read(_EDIT.size) if mode == "edit" else None
-    sheet = mode == "sheet"
+    grid = Grid(*_GRID.unpack(sys.stdin.buffer.read(_GRID.size))) if mode == "grid" else None
+    export = _EXPORT.unpack(sys.stdin.buffer.read(_EXPORT.size)) if mode == "export" else None
+    sheet = mode in ("sheet", "grid")
     thumbnail = sys.argv[1] == "thumbnail"
     frames: list[bytes] = []
     cap = (
@@ -506,7 +551,7 @@ def _worker() -> None:
         length = int.from_bytes(header)
         if len(header) != 4 or not 0 < length <= cap:
             raise ValueError
-        if len(frames) >= (25 if sheet else 4 if mode in COMPOSITIONS else 1):
+        if len(frames) >= (50 if grid else 25 if sheet else 4 if mode in COMPOSITIONS else 1):
             raise ValueError
         frame = sys.stdin.buffer.read(length)
         if len(frame) != length:
@@ -514,13 +559,26 @@ def _worker() -> None:
         frames.append(frame)
     if not frames:
         raise ValueError
-    if mode in COMPOSITIONS:
+    if export:
+        webp, edge, quality = export
+        if webp > 1 or not 1 <= edge <= 1024 or not 1 <= quality <= 95:
+            raise ValueError
+        photo = _decode(frames[0], False)
+        photo.thumbnail((edge, edge))
+        buffer = io.BytesIO()
+        photo.save(buffer, format="WEBP" if webp else "JPEG", quality=quality)
+        output = buffer.getvalue()
+        if len(output) > PREVIEW_BYTES:
+            raise ValueError
+    elif mode in COMPOSITIONS:
         if len(frames) < 2 or any(not f.startswith(b"\xff\xd8") for f in frames):
             raise ValueError
         output = _compose([_decode(f, False) for f in frames], mode)
     else:
         output = (
-            _edit(recipe, frames[0]) if recipe is not None else _render(frames, sheet, thumbnail)
+            _edit(recipe, frames[0])
+            if recipe is not None
+            else _render(frames, sheet, thumbnail, grid)
         )
     sys.stdout.buffer.write(output)
 

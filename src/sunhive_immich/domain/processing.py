@@ -55,3 +55,19 @@ class EditRecipe:
             or not 0 <= self.crop[1] < self.crop[3] <= 100
         ):
             raise Unavailable
+
+
+@dataclass(frozen=True, slots=True)
+class Grid:
+    columns: int = 0
+    tile: int = 200
+    videos: int = 0
+
+    def __post_init__(self) -> None:
+        if (
+            any(type(x) is not int for x in (self.columns, self.tile, self.videos))
+            or not 0 <= self.columns <= 10
+            or not 100 <= self.tile <= 400
+            or not 0 <= self.videos < 2**50
+        ):
+            raise Unavailable

@@ -135,3 +135,76 @@ def test_insight_tools_validate_pages_and_return_fresh_sheet():
             assert sheet.structuredContent["count"] == 1
 
     asyncio.run(run())
+
+
+def test_server_ranks_before_sampling_and_size_checks_use_current_values():
+    class RankedLibrary(Library):
+        async def search(self, query, cursor):
+            assert (
+                query.minimum_bytes == 300 and query.sort == "desc" and query.sort_field == "size"
+            )
+            return await super().search(query, cursor)
+
+    async def run():
+        browse = Browse(RankedLibrary(), None, Scope(OWNER))
+        result = await Insights.ranked(browse, Query(minimum_bytes=300), 4, 100, 100)
+        assert result["largest"] == [{"id": str(UUID(int=3)), "bytes": 300}]
+        assert result["ordering"] == "size descending"
+        with pytest.raises(Unavailable):
+            await Insights.ranked(browse, Query(), 4, 0, 101)
+
+    asyncio.run(run())
+
+
+def test_activity_defaults_offsets_and_missing_dates():
+    item = replace(asset(2), uploaded=datetime.fromisoformat("2025-01-01T00:30:00Z"))
+    scan = Insights([item, asset(3)], True)
+    end = date(2025, 1, 1)
+    start, _ = Insights.period(None, end, "UTC")
+    assert (end - start).days == 364
+    report = scan.activity("upload", "America/New_York", start, end)
+    assert report["interval"] == "month" and report["buckets"] == {"2024-12": 1}
+    assert report["unknown_dates"] == 1 and report["busiest_count"] == 1
+    taken = scan.activity("taken", "UTC", date(2024, 3, 1), date(2024, 3, 31))
+    assert taken["buckets"] == {"2024-03-01": 2} and taken["interval"] == "day"
+
+
+def test_folder_policy_and_disambiguated_locations():
+    async def run():
+        library = Library()
+        for n, state in ((2, "East"), (3, "West")):
+            library.rows[UUID(int=n)] = replace(
+                asset(n), state=state, country="Demo", directory=f"/private/{state}/Scenes"
+            )
+        for full in (False, True):
+            scan = await Insights.read(
+                Browse(library, None, Scope(OWNER, full_folders=full)), Query(), 4
+            )
+            places = scan.groups("city", "bay", 10)
+            assert [row["state"] for row in places["groups"]] == ["East", "West"]
+            folders = scan.groups("folder", "scene", 10)
+            assert ("/private/" in str(folders)) is full
+            assert len(folders["groups"]) == (2 if full else 1)
+            overview = scan.overview(include_lists=True)
+            assert overview["states"] == {"East": 1, "West": 1}
+            assert overview["tags"] == 1 and overview["lists"]["tags"]["matches"][0]["count"] == 2
+            assert overview["country_count"] == 1 and overview["bytes_by_type"]["IMAGE"] == 500
+
+    asyncio.run(run())
+
+
+def test_report_continuation_uses_same_query_and_rechecks_identity():
+    async def run():
+        lib = Library()
+        browse = Browse(lib, None, Scope(OWNER))
+        first = await Insights.read(browse, Query(), 1)
+        assert first.continuation and not first.complete
+        with pytest.raises(Unavailable):
+            await Insights.read(browse, Query(favorites=True), 1, first.continuation)
+        with pytest.raises(Unavailable):
+            await Insights.read(Browse(lib, None, Scope(OWNER)), Query(), 1, first.continuation)
+        last = await Insights.read(browse, Query(), 1, first.continuation)
+        assert not last.complete and not last.continuation and last.resumed
+        assert {a.id.int for a in last.items} == {2, 3}
+
+    asyncio.run(run())

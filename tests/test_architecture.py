@@ -17,9 +17,10 @@ ALLOWED = {
 }
 # Explicit internal implementation edges. No other adapter may wire providers.
 INTERNAL = {
+    "url_import": {"restricted"},
     "immich": {"v4_search", "v4.http"},
     "archive": {"database.sqlite.archive"},
-    "database.sqlite.archive": {"database.sqlite._schema"},
+    "database.sqlite.archive": {"database.sqlite._schema", "database.sqlite._location"},
     "mcp_server": {"mcp.schemas"},
     "curation": {"mcp.schemas"},
     "workbench": {"mcp.schemas", "mcp.staging"},
@@ -30,7 +31,13 @@ INTERNAL = {
     "v4.transfers": {"v4.api"},
     "v4.metadata": {"v4.api", "v4.metadata_groups"},
     "v4.metadata_groups": {"v4.api"},
-    "v4.collections": {"v4.api", "v4_search"},
+    "v4.collections": {"v4.api", "v4.catalog", "v4.events"},
+    "v4.catalog": {"v4.api", "v4_search"},
+    "v4.events": {"v4.catalog"},
+    "database.sqlite.staging": {"database.sqlite._location"},
+    "database.sqlite.link_receipts": {"database.sqlite._location"},
+    "v4.reports": {"v4.api", "v4_search"},
+    "report_tools": {"mcp.schemas"},
 }
 SQL = re.compile(
     r"\b(?:select\s+.+?\s+from|insert\s+(?:or\s+replace\s+)?into|update\s+\w+\s+set|delete\s+from|create\s+(?:table|index)|pragma\s+\w+|begin\s+immediate)\b",

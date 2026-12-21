@@ -2,6 +2,7 @@ from typing import Protocol
 from uuid import UUID
 
 from sunhive_immich.domain.photos import Asset, Label, Page, Query
+from sunhive_immich.domain.processing import Grid
 
 
 class Library(Protocol):
@@ -15,4 +16,6 @@ class Library(Protocol):
 
 class Renderer(Protocol):
     def dimensions(self, data: bytes) -> tuple[int, int]: ...
-    def render(self, frames: list[bytes], *, sheet: bool, thumbnail: bool = False) -> bytes: ...
+    def render(
+        self, frames: list[bytes], *, sheet: bool, thumbnail: bool = False, grid: Grid | None = None
+    ) -> bytes: ...

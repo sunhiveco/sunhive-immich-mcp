@@ -92,3 +92,30 @@ def identify_original(data: bytes) -> Media:
                 return Media.MOV if brand == b"qt  " else Media.MP4
             break
     raise Unavailable
+
+
+@dataclass(frozen=True, slots=True)
+class Stage:
+    handle: str
+    size: int
+    checksum: str
+    deadline: float
+    data: bytes = field(default=b"", repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class TransferStatus:
+    received: int
+    expected: int
+    sha256: str
+    state: str = "staging"
+
+
+MAX_FOLDER_ITEMS = 200
+MAX_FOLDER_BYTES = 64 * 1024 * 1024
+
+
+@dataclass(frozen=True, slots=True)
+class FolderFile:
+    name: str
+    data: bytes = field(repr=False)

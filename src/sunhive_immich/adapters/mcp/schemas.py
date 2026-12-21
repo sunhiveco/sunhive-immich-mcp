@@ -44,11 +44,21 @@ class Filters(BaseModel):
     reference: UUID | None = None
     sort: Literal["asc", "desc"] | None = None
     random: bool = False
+    visibility: Literal["timeline", "archive", "hidden", "all"] = "timeline"
+    date_field: Literal["taken", "upload"] = "taken"
+    sort_field: Literal["taken", "size", "rating"] = "taken"
+    minimum_bytes: Annotated[int, Field(strict=True, ge=0, le=2**53 - 1)] | None = None
+    year: Annotated[int, Field(strict=True, ge=1, le=9998)] | None = None
 
     def query(self, text: str, favorites: bool, unfiled: bool, limit: int) -> Query:
-        since, until = interval(self.start, self.end, self.relative, self.timezone)
+        start, end = self.start, self.end
+        if self.year:
+            if start or end or self.relative:
+                raise ValueError("Choose either a year or an interval")
+            start, end = date(self.year, 1, 1), date(self.year, 12, 31)
+        since, until = interval(start, end, self.relative, self.timezone)
         rest = self.model_dump(
-            exclude={"people", "tags", "albums", "start", "end", "relative", "timezone"}
+            exclude={"year", "people", "tags", "albums", "start", "end", "relative", "timezone"}
         )
         return Query(
             text.strip(),

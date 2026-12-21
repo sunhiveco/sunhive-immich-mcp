@@ -1,5 +1,6 @@
 """Single-session transfer orchestration. Only approved operations can cross boundaries."""
 
+import asyncio
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict
@@ -9,21 +10,25 @@ from uuid import UUID
 from sunhive_immich.application.browse import Browse
 from sunhive_immich.application.operations import Operations
 from sunhive_immich.application.processing import Processor
-from sunhive_immich.application.transfers import Transfers, gallery
+from sunhive_immich.application.transfers import Transfers, gallery, validate_template
 from sunhive_immich.application.versions import Versions
 from sunhive_immich.domain.archive import digest
 from sunhive_immich.domain.operations import Action, Actor, Change, Outcome, Refused, State, Step
 from sunhive_immich.domain.photos import Unavailable
 from sunhive_immich.domain.processing import EditRecipe
 from sunhive_immich.domain.transfers import (
+    MAX_FOLDER_BYTES,
+    MAX_FOLDER_ITEMS,
+    ORIGINAL_BYTES,
     Copy,
     Export,
+    FolderFile,
     ImportFile,
     UploadResult,
     identify_original,
 )
 from sunhive_immich.ports.operations import Reviewer
-from sunhive_immich.ports.transfers import ExportStore, TransferBackend
+from sunhive_immich.ports.transfers import ExportStore, TransferBackend, UrlImport
 
 
 class _Dispatch[T]:
@@ -84,6 +89,8 @@ class RemoteTransfers:
         processor: Processor,
         staging: Transfers,
         album: UUID | None = None,
+        *,
+        url_import: UrlImport | None = None,
     ):
         self.actor = actor
         self.reviewer = reviewer
@@ -94,12 +101,82 @@ class RemoteTransfers:
         self.processor = processor
         self.staging = staging
         self.album = album
+        self.url_import = url_import
 
     async def _session(self, browse: Browse) -> None:
         if self.current() is not browse or browse.scope.owner != self.actor.owner:
             raise Unavailable
         await self.remote.check_read(self.actor.owner)
         await browse.verify_session()
+
+    async def preview_file(self, sheet: str, number: int) -> Export:
+        browse = self.current()
+        asset = await browse.source_id(sheet, number)
+        image = await browse.image(sheet, number)
+
+        async def check() -> str:
+            await self._session(browse)
+            if await browse.source_id(sheet, number) != asset:
+                raise Unavailable
+            return digest(image)
+
+        async def save(_: str) -> Export:
+            return self.exports.save_preview(image)
+
+        change = _change(
+            Action.EXPORT, asset, destination="private workspace", content="single sanitized JPEG"
+        )
+        return await _Dispatch(self.actor, change, check, save).run(self.reviewer)
+
+    async def folder(
+        self, ids: tuple[UUID, ...], *, webp: bool = False, edge: int = 1024, quality: int = 84
+    ) -> Export:
+        if not 1 <= len(ids) <= MAX_FOLDER_ITEMS or len(set(ids)) != len(ids):
+            raise Unavailable
+        browse = self.current()
+        await self._session(browse)
+        files = []
+        rows = []
+        total = 0
+        extension = "webp" if webp else "jpg"
+        for index, asset in enumerate(ids, 1):
+            await browse.require_asset(asset)
+            frame = await browse.library.rendition(asset, preview=True)
+            image = await asyncio.to_thread(browse.renderer.render, [frame], sheet=False)
+            if webp or edge != 1024 or quality != 84:
+                image = await self.processor.export(image, webp=webp, edge=edge, quality=quality)
+            total += len(image)
+            if total > MAX_FOLDER_BYTES:
+                raise Unavailable
+            name = f"preview-{index:03}.{extension}"
+            files.append(FolderFile(name, image))
+            rows.append(
+                {"number": index, "file": name, "size": len(image), "sha256": digest(image)}
+            )
+        manifest = json.dumps({"items": rows}, sort_keys=True).encode()
+        if total + len(manifest) > MAX_FOLDER_BYTES:
+            raise Unavailable
+        files.append(FolderFile("manifest.json", manifest))
+
+        async def check() -> str:
+            await self._session(browse)
+            for asset in ids:
+                await browse.require_asset(asset)
+            return digest(manifest)
+
+        async def save(_: str) -> Export:
+            return self.exports.save_folder(tuple(files))
+
+        change = _change(
+            Action.EXPORT,
+            self.actor.owner,
+            destination="private folder with manifest",
+            content=extension,
+            count=len(ids),
+            size=total + len(manifest),
+            assets=[asset.hex for asset in ids],
+        )
+        return await _Dispatch(self.actor, change, check, save).run(self.reviewer)
 
     async def original(self, sheet: str, number: int) -> Export:
         browse = self.current()
@@ -125,11 +202,28 @@ class RemoteTransfers:
         )
         return await _Dispatch(self.actor, change, check, save).run(self.reviewer)
 
-    async def gallery(self, sheet: str, numbers: list[int]) -> Export:
+    async def gallery(
+        self,
+        sheet: str,
+        numbers: list[int],
+        *,
+        webp: bool = False,
+        edge: int = 1024,
+        quality: int = 84,
+        template: str = "photo-{number}",
+    ) -> Export:
         browse = self.current()
+        validate_template(template)
         selected = tuple(numbers)
         frames = await browse.images(sheet, list(selected))
-        data = gallery(list(zip(selected, frames, strict=True)), generated=False)
+        if webp or edge != 1024 or quality != 84:
+            frames = [
+                await self.processor.export(frame, webp=webp, edge=edge, quality=quality)
+                for frame in frames
+            ]
+        data = gallery(
+            list(zip(selected, frames, strict=True)), generated=False, webp=webp, template=template
+        )
         assets = tuple(item.id for item in await browse.selection(sheet))
 
         async def check() -> str:
@@ -145,8 +239,57 @@ class RemoteTransfers:
             Action.EXPORT,
             self.actor.owner,
             destination="private workspace",
-            content="sanitized JPEG previews and ZIP manifest",
+            content="sanitized WebP previews and ZIP manifest"
+            if webp
+            else "sanitized JPEG previews and ZIP manifest",
+            template=template,
+            quality=quality,
+            edge=edge,
             assets=[str(assets[i - 1]) for i in selected],
+        )
+        return await _Dispatch(self.actor, change, check, save).run(self.reviewer)
+
+    async def original_gallery(self, sheet: str, numbers: list[int], template: str) -> Export:
+        browse = self.current()
+        validate_template(template)
+        selected = tuple(numbers)
+        if not 1 <= len(selected) <= 4 or len(set(selected)) != len(selected):
+            raise Unavailable
+        assets = tuple([await browse.source_id(sheet, index) for index in selected])
+        versions = tuple(
+            [await self.remote.check_download(self.actor.owner, asset) for asset in assets]
+        )
+
+        async def check() -> str:
+            await self._session(browse)
+            for number, asset, version in zip(selected, assets, versions, strict=True):
+                if (
+                    await browse.source_id(sheet, number) != asset
+                    or await self.remote.check_download(self.actor.owner, asset) != version
+                ):
+                    raise Unavailable
+            return digest(json.dumps(versions).encode())
+
+        async def save(_: str) -> Export:
+            items = []
+            total = 0
+            for number, asset, version in zip(selected, assets, versions, strict=True):
+                data = await self.remote.download(asset, version)
+                total += len(data)
+                if total > ORIGINAL_BYTES:
+                    raise Unavailable
+                items.append((number, data))
+            archive = gallery(items, generated=False, originals=True, template=template)
+            await check()
+            return self.exports.save(archive, gallery=True)
+
+        change = _change(
+            Action.EXPORT,
+            self.actor.owner,
+            destination="private workspace",
+            content="original images and video including possible GPS and audio in ZIP",
+            assets=[str(asset) for asset in assets],
+            template=template,
         )
         return await _Dispatch(self.actor, change, check, save).run(self.reviewer)
 
@@ -219,6 +362,42 @@ class RemoteTransfers:
             return UploadResult("denied")
         return UploadResult("duplicate" if result.duplicate else "created", result)
 
+    async def import_url(self, url: str) -> UploadResult:
+        provider = self.url_import
+        if provider is None:
+            raise Unavailable
+        host = provider.host(url)
+        fingerprint = digest(url.encode())
+        browse = self.current()
+
+        async def check() -> str:
+            await self._session(browse)
+            await self.remote.check_upload(self.actor.owner, self.album)
+            if provider.host(url) != host:
+                raise Unavailable
+            return fingerprint
+
+        async def fetch(_: str) -> bytes:
+            return await provider.fetch(url)
+
+        change = _change(
+            Action.EXPORT,
+            self.actor.owner,
+            operation="Fetch public JPEG into memory",
+            host=host,
+            url_sha256=fingerprint,
+            disclosure="Remote host sees requested path and network address",
+        )
+        raw = await _Dispatch(self.actor, change, check, fetch).run(self.reviewer)
+        await check()
+        preview = await self.processor.preview(raw, EditRecipe())
+        return await self._publish(
+            preview,
+            browse,
+            origin=f"{host} URL SHA256 {fingerprint}",
+            original_checksum=digest(raw),
+        )
+
     async def _submit(
         self,
         browse: Browse,
@@ -232,7 +411,14 @@ class RemoteTransfers:
         else:
             item = self.exports.load(key, exported=origin == "export", original=original)
             raw = item.data
-        data = raw if original else await self.processor.preview(raw, EditRecipe())
+        try:
+            if original:
+                identify_original(raw)
+            data = raw if original else await self.processor.preview(raw, EditRecipe())
+        except Unavailable:
+            if origin == "staging":
+                self.staging.record(key, "invalid")
+            raise
 
         async def validate() -> None:
             if (
@@ -257,10 +443,14 @@ class RemoteTransfers:
         origin: Literal["staging", "inbox", "export"] = "staging",
         original: bool = False,
     ) -> list[UploadResult]:
-        keys = tuple(handles)
+        keys = (
+            tuple(key.removeprefix("sunhive:") for key in handles)
+            if origin == "staging"
+            else tuple(handles)
+        )
         if (
             type(original) is not bool
-            or (original and origin == "staging")
+            or (original and origin == "staging" and not self.staging.originals)
             or origin not in ("staging", "inbox", "export")
             or not 1 <= len(keys) <= 4
             or len(set(keys)) != len(keys)
@@ -274,6 +464,8 @@ class RemoteTransfers:
             except Unavailable:
                 results.append(UploadResult("invalid"))
                 continue
+            if origin == "staging":
+                self.staging.record(key, result.status)
             results.append(result)
             if result.status in ("denied", "uncertain"):
                 results.extend(UploadResult("skipped") for _ in keys[len(results) :])

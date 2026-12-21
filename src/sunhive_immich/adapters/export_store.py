@@ -7,16 +7,26 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from secrets import token_hex
+from time import time
 
 from sunhive_immich.domain.archive import digest
 from sunhive_immich.domain.limits import PREVIEW_BYTES
 from sunhive_immich.domain.photos import Unavailable
-from sunhive_immich.domain.transfers import ORIGINAL_BYTES, Export, ImportFile, identify_original
+from sunhive_immich.domain.transfers import (
+    MAX_FOLDER_BYTES,
+    MAX_FOLDER_ITEMS,
+    ORIGINAL_BYTES,
+    Export,
+    FolderFile,
+    ImportFile,
+    identify_original,
+)
 
 
 class PrivateExports:
     def __init__(self, directory: Path) -> None:
         self._path = directory
+        self._children: dict[str, dict[str, tuple[Export, int, int]]] = {}
         self._owned: dict[str, tuple[Export, int, int]] = {}
         with self._root() as root:
             self._identity = os.fstat(root)
@@ -42,26 +52,100 @@ class PrivateExports:
             raise Unavailable from None
 
     def save(self, data: bytes, *, gallery: bool) -> Export:
+        return self._save(data, ".zip" if gallery else ".original")
+
+    def save_preview(self, data: bytes) -> Export:
+        if not data.startswith(b"\xff\xd8") or len(data) > PREVIEW_BYTES:
+            raise Unavailable
+        return self._save(data, ".jpg")
+
+    def _save(self, data: bytes, suffix: str) -> Export:
         if not 0 < len(data) <= ORIGINAL_BYTES or len(self._owned) >= 32:
             raise Unavailable
-        name = "sunhive-" + token_hex(16) + (".zip" if gallery else ".original")
-        record = Export(name, len(data), digest(data))
+        name = "sunhive-" + token_hex(16) + suffix
         with self._root() as root:
-            flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW
-            fd = os.open(name, flags, 0o600, dir_fd=root)
+            self._owned[name] = self._write(root, name, data)
+            return self._owned[name][0]
+
+    @classmethod
+    def _write(cls, root: int, name: str, data: bytes) -> tuple[Export, int, int]:
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW
+        fd = os.open(name, flags, 0o600, dir_fd=root)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                if stream.write(data) != len(data):
+                    raise Unavailable
+                stream.flush()
+                os.fsync(fd)
+                info = os.fstat(fd)
+            if cls._read(root, name, len(data)).data != data:
+                raise Unavailable
+            return Export(name, len(data), digest(data)), info.st_dev, info.st_ino
+        except BaseException:
+            os.unlink(name, dir_fd=root)
+            raise
+
+    def save_folder(self, files: tuple[FolderFile, ...]) -> Export:
+        total = sum(len(item.data) for item in files)
+        if (
+            len(self._owned) >= 32
+            or not 2 <= len(files) <= MAX_FOLDER_ITEMS + 1
+            or total > MAX_FOLDER_BYTES
+            or files[-1].name != "manifest.json"
+            or len({item.name for item in files}) != len(files)
+            or any(not 0 < len(item.data) <= PREVIEW_BYTES for item in files)
+            or any(
+                not re.fullmatch(r"preview-[0-9]{3}\.(jpg|webp)", item.name) for item in files[:-1]
+            )
+        ):
+            raise Unavailable
+        name = "sunhive-" + token_hex(16)
+        children = {}
+        with self._root() as root:
+            os.mkdir(name, 0o700, dir_fd=root)
+            folder = os.open(name, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW, dir_fd=root)
             try:
-                with os.fdopen(fd, "wb") as stream:
-                    if stream.write(data) != len(data):
-                        raise Unavailable
-                    stream.flush()
-                    os.fsync(fd)
-                    info = os.fstat(fd)
-                self._owned[name] = (record, info.st_dev, info.st_ino)
-                return self._verify(root, name)
+                info = os.fstat(folder)
+                for item in files:
+                    children[item.name] = self._write(folder, item.name, item.data)
+                os.fsync(folder)
             except BaseException:
-                self._owned.pop(name, None)
-                os.unlink(name, dir_fd=root)
+                for child in children:
+                    os.unlink(child, dir_fd=folder)
+                os.rmdir(name, dir_fd=root)
                 raise
+            finally:
+                os.close(folder)
+        receipt = Export(name, total, digest(files[-1].data))
+        self._owned[name] = (receipt, info.st_dev, info.st_ino)
+        self._children[name] = children
+        return receipt
+
+    def _folder(self, root: int, name: str, *, remove: bool = False) -> Export:
+        record, dev, inode = self._owned[name]
+        children = self._children[name]
+        folder = os.open(name, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW, dir_fd=root)
+        try:
+            info = os.fstat(folder)
+            if (
+                (info.st_dev, info.st_ino) != (dev, inode)
+                or stat.S_IMODE(info.st_mode) != 0o700
+                or info.st_uid != os.geteuid()
+                or set(os.listdir(folder)) != set(children)
+            ):
+                raise Unavailable
+            for child, (entry, device, number) in children.items():
+                image = self._read(folder, child, entry.size)
+                if image.identity[:2] != (device, number) or digest(image.data) != entry.sha256:
+                    raise Unavailable
+            if remove:
+                for child in children:
+                    os.unlink(child, dir_fd=folder)
+                os.rmdir(name, dir_fd=root)
+                del self._children[name]
+            return record
+        finally:
+            os.close(folder)
 
     @staticmethod
     def _read(root: int, name: str, limit: int) -> ImportFile:
@@ -100,6 +184,8 @@ class PrivateExports:
         return image
 
     def _verify(self, root: int, name: str) -> Export:
+        if name in self._children:
+            return self._folder(root, name)
         self._exported(root, name, ORIGINAL_BYTES)
         return self._owned[name][0]
 
@@ -135,6 +221,18 @@ class PrivateExports:
                 raise Unavailable
             return image
 
+    def aged(self, hours: int) -> list[Export]:
+        if not 0 <= hours <= 8760:
+            raise Unavailable
+        cutoff = time() - 3600 * hours
+        candidates = []
+        with self._root() as root:
+            for name in self._owned:
+                info = os.stat(name, dir_fd=root, follow_symlinks=False)
+                if hours == 0 or info.st_mtime <= cutoff:
+                    candidates.append(self._verify(root, name))
+        return candidates
+
     def inspect(self, name: str) -> Export:
         with self._root() as root:
             return self._verify(root, name)
@@ -143,5 +241,8 @@ class PrivateExports:
         with self._root() as root:
             if self._verify(root, expected.file) != expected:
                 raise Unavailable
-            os.unlink(expected.file, dir_fd=root)
+            if expected.file in self._children:
+                self._folder(root, expected.file, remove=True)
+            else:
+                os.unlink(expected.file, dir_fd=root)
             del self._owned[expected.file]

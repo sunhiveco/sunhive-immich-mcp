@@ -48,6 +48,7 @@ class _Album(_Identity):
 
 
 class _Exif(BaseModel):
+    state: str | None = None
     city: str | None = None
     country: str | None = None
     make: str | None = None
@@ -59,6 +60,9 @@ class _Exif(BaseModel):
 
 class _Row(_Identity):
     ownerId: UUID
+    createdAt: AwareDatetime | None = None
+    width: int | None = None
+    height: int | None = None
     fileCreatedAt: datetime
     type: str
     visibility: str
@@ -103,6 +107,11 @@ class _Row(_Identity):
             extension=PurePosixPath(self.originalFileName or "").suffix.casefold(),
             size=ex.fileSizeInByte,
             city=ex.city,
+            state=ex.state,
+            uploaded=self.createdAt,
+            width=self.width,
+            height=self.height,
+            directory=str(PurePosixPath(self.originalPath).parent) if self.originalPath else None,
             country=ex.country,
             make=ex.make,
             model=ex.model,
@@ -112,7 +121,7 @@ class _Row(_Identity):
 
 
 class _Results(BaseModel):
-    items: list[_Row] = Field(max_length=25)
+    items: list[_Row] = Field(max_length=100)
     nextCursor: str | None = Field(min_length=1, max_length=4096)
 
 

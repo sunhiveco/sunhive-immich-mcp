@@ -46,3 +46,9 @@ Bootstrap supplies an actor, trusted reviewer, scoped callbacks and stores. The 
 The generated scene adapter maps provider fields into immutable scenes and prepares bounded patches with before images. Only a staged change for the same actor can execute. Model arguments cannot confer approval. The isolated image worker validates the serialized recipe again with the shared domain rules before decoding. It never receives a key.
 
 The [architecture checks](../tests/test_architecture.py) enforce static dependency direction and cycles, selected provider boundaries, database placement, tool naming, registry coverage and CI policy. They supplement behavioral checks for replay, stale revisions, unauthorized data, archive recovery and rejected inputs.
+
+## Account reports and durable operator state
+
+The report protocol in `ports/reports.py` defines group membership, typed private details and statistics. The v4 implementation owns response validation and reuses search translation. The application checks current selection access before releasing members. MCP registration owns optional exposure. Search and report continuations share query validation and page traversal. They maintain independent session limits. The worker uses the same bounded decoder for grids and exports.
+
+Catalog reads, event discovery and collection mutations share a v4 directory reader. Reversible metadata uses the operation engine's existing plan invalidation, expiry, approval and undo checks. The upload journal, receipt repository and version archive share private SQLite location validation. Only database adapters own SQL. Public URL import has an isolated credential-free transport and shares host syntax validation with the Immich transport.

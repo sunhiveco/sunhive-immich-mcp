@@ -21,18 +21,33 @@ _SEARCH = re.compile(r"/api/search/(?:metadata|smart|random)")
 # No arbitrary routes, API keys, administration or permanent deletion endpoints.
 _WRITE_ROUTES = {
     "GET": re.compile(
-        rf"/api/(?:queues|server/config|assets/{_ID}/original|(?:albums|people|tags|shared-links)(?:/{_ID})?|stacks/{_ID})"
+        rf"/api/(?:queues|timeline/buckets|server/config|memories|duplicates|stacks|faces|people/{_ID}/(?:thumbnail|statistics)|assets/{_ID}/(?:metadata|ocr)|assets/{_ID}/original|(?:albums|people|tags|shared-links)(?:/{_ID})?|stacks/{_ID})"
     ),
     "POST": re.compile(
-        r"/api/(?:albums|assets|assets/bulk-upload-check|assets/jobs|trash/restore/assets|people/merge|tags|stacks|shared-links)"
+        r"/api/(?:search/statistics|albums|assets|assets/bulk-upload-check|assets/jobs|trash/restore/assets|people/merge|tags|stacks|shared-links)"
     ),
-    "PATCH": re.compile(rf"/api/(?:assets|albums|people|tags|stacks)/{_ID}"),
-    "PUT": re.compile(rf"/api/(?:albums|tags)/{_ID}/assets"),
+    "PATCH": re.compile(rf"/api/(?:assets|(?:assets|albums|people|tags|stacks)/{_ID})"),
+    "PUT": re.compile(
+        rf"/api/(?:tags|tags/assets|people/{_ID}/reassign|(?:albums|tags)/{_ID}/assets)"
+    ),
     "DELETE": re.compile(
-        rf"/api/(?:assets|(?:albums|tags)/{_ID}(?:/assets)?|shared-links/{_ID}|stacks/{_ID}(?:/assets/{_ID})?)"
+        rf"/api/(?:assets|tags/assets|(?:albums|tags)/{_ID}(?:/assets)?|shared-links/{_ID}|stacks/{_ID}(?:/assets/{_ID})?)"
     ),
 }
 _QUERIES = {
+    "/api/timeline/buckets": {
+        "userId",
+        "visibility",
+        "withPartners",
+        "withStacked",
+        "isTrashed",
+        "personId",
+        "albumId",
+        "tagId",
+        "isFavorite",
+    },
+    "/api/faces": {"id"},
+    "/api/memories": {"for", "page", "size", "isTrashed"},
     "/api/albums": {"assetId", "id", "isOwned", "isShared"},
     "/api/people": {"name", "page", "size", "withHidden", "isHidden", "isFavorite"},
     "/api/shared-links": {"id"},

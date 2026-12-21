@@ -1,7 +1,9 @@
 """Validation shared by reviewed metadata changes and the generated workspace."""
 
+import json
 import re
 from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sunhive_immich.domain.operations import Refused
 
@@ -92,12 +94,30 @@ def retention(enabled: object, days: object) -> None:
         raise Refused
 
 
+def asset_limit(action: str) -> int:
+    if action in {"tag", "untag", "tag_many", "untag_many"}:
+        return 1000
+    if action == "reprocess":
+        return 500
+    return 25
+
+
 def arguments(action: str, *, target: bool, count: int, related: bool, value: str) -> None:
     """Forbid ignored inputs so the reviewed operation has exactly one interpretation."""
-    bulk = {"trash", "restore", "reprocess", "merge_people", "stack"}
-    needs_ids = bulk | {"tag", "untag", "unstack", "stack_primary", "stack_remove"}
-    required_related = {"stack_primary", "stack_remove"}
+    bulk = {"trash", "restore", "reprocess", "merge_people", "stack", "tag_many", "untag_many"}
+    needs_ids = bulk | {
+        "person_face",
+        "reassign_face",
+        "tag",
+        "untag",
+        "unstack",
+        "stack_primary",
+        "stack_remove",
+    }
+    required_related = {"stack_primary", "stack_remove", "reassign_face"}
     empty = {
+        "person_face",
+        "reassign_face",
         "archive",
         "unarchive",
         "trash",
@@ -112,15 +132,90 @@ def arguments(action: str, *, target: bool, count: int, related: bool, value: st
         "stack_remove",
     }
     if (
-        target != (action not in bulk | {"create_tag"})
+        target != (action not in bulk | {"create_tag", "tag_paths"})
         or (action != "create_tag" and related != (action in required_related))
         or (action in needs_ids) != (count > 0)
-        or count > 25
+        or (action in {"person_face", "reassign_face"} and count != 1)
+        or count > asset_limit(action)
         or (
             action in {"merge_people", "stack", "unstack", "stack_primary", "stack_remove"}
             and count < 2
         )
         or (action in empty and value)
-        or len(value) > 512
+        or len(value)
+        > (2048 if action in {"update_metadata", "tag_paths", "tag_many", "untag_many"} else 512)
     ):
         raise Refused
+
+
+ASSET_FIELDS = frozenset(
+    {
+        "favorite",
+        "rating",
+        "caption",
+        "append_caption",
+        "archive",
+        "unarchive",
+        "capture_time",
+        "shift_seconds",
+        "location",
+        "timezone",
+    }
+)
+
+
+def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise Refused
+    return fields
+
+
+def _parse(text: str) -> object:
+    try:
+        return json.loads(text, object_pairs_hook=_unique)
+    except (ValueError, RecursionError):
+        raise Refused from None
+
+
+def changes(value: str) -> dict[str, str]:
+    """A compound patch is a nonempty set of existing, non-conflicting edit arguments."""
+    fields = _parse(value)
+    if not isinstance(fields, dict) or not fields or not fields.keys() <= ASSET_FIELDS:
+        raise Refused
+    if any(
+        pair <= fields.keys()
+        for pair in (
+            {"archive", "unarchive"},
+            {"caption", "append_caption"},
+            {"capture_time", "shift_seconds"},
+        )
+    ):
+        raise Refused
+    for key, arg in fields.items():
+        if not isinstance(arg, str):
+            raise Refused
+        arguments(key, target=True, count=0, related=False, value=arg)
+    return fields
+
+
+def zone(value: str) -> str:
+    try:
+        ZoneInfo(value)
+        return value
+    except (ValueError, ZoneInfoNotFoundError):
+        raise Refused from None
+
+
+def tag_paths(value: str) -> tuple[str, ...]:
+    data = _parse(value)
+    if (
+        not isinstance(data, list)
+        or not 1 <= len(data) <= 25
+        or any(not isinstance(s, str) for s in data)
+    ):
+        raise Refused
+    paths = tuple("/".join(tag_name(part) for part in path.split("/")) for path in data)
+    if len(set(paths)) != len(paths) or sum(p.count("/") + 1 for p in paths) > 25:
+        raise Refused
+    return paths

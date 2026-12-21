@@ -8,29 +8,20 @@ from collections import Counter
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Annotated, Literal
+from typing import Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StrictInt, TypeAdapter
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, TypeAdapter
 
 from sunhive_immich.adapters.v4.api import Api
-from sunhive_immich.adapters.v4_search import request
-from sunhive_immich.domain.collections import (
-    CatalogItem,
-    CatalogPage,
-    Category,
-    Event,
-    QueueStatus,
-    check_fields,
-    expiry,
-    normalized,
-)
+from sunhive_immich.adapters.v4.catalog import Directory, Member, Name, _Album
+from sunhive_immich.adapters.v4.events import Settings, discover, matches
+from sunhive_immich.domain.collections import EventReport, check_fields, expiry, title
 from sunhive_immich.domain.operations import Refused
-from sunhive_immich.domain.photos import Query, Unavailable
+from sunhive_immich.domain.photos import Unavailable
 from sunhive_immich.domain.writes import Intent, fingerprint
+from sunhive_immich.ports.catalog import LinkReceipts
 
-Name = Annotated[str, Field(max_length=256)]
-_DIRECTORY = {"albums": "album.read", "people": "person.read", "tags": "tag.read"}
 _ALBUM_OPS = {
     "album_create": "album.create",
     "event_file": "album.create",
@@ -38,6 +29,7 @@ _ALBUM_OPS = {
     "album_remove": "albumAsset.delete",
     "album_delete": "album.delete",
     "album_rename": "album.update",
+    "album_update": "album.update",
     "album_description": "album.update",
     "album_cover": "album.update",
     "album_sort": "album.update",
@@ -50,97 +42,27 @@ _PATCH = {
 }
 
 
-class _Album(BaseModel):
-    id: UUID
-    albumName: Name
-    assetCount: StrictInt = Field(ge=0)
-    albumThumbnailAssetId: UUID | None
-    description: str | None = Field(max_length=4096)
-    order: Literal["asc", "desc"] | None = None
-    updatedAt: AwareDatetime
-
-    def item(self) -> CatalogItem:
-        return CatalogItem(
-            self.id,
-            self.albumName,
-            self.description or None,
-            self.assetCount,
-            self.order,
-            self.albumThumbnailAssetId,
-        )
-
-
-class _Person(BaseModel):
-    id: UUID
-    name: Name | None
-    isHidden: StrictBool
-    sharedBy: list[object]
-    sharedWith: list[object]
-    isFavorite: StrictBool | None = None
-
-
-class _Tag(BaseModel):
-    id: UUID
-    name: Name
-    value: str = Field(max_length=1024)
-    parentId: UUID | None = None
-
-
-class _Event(BaseModel):
+class _Options(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    name: Name
-    start: AwareDatetime
-    end: AwareDatetime
-    padding_minutes: int = 0
-    number: int | None = None
-    camera: Name = ""
-    prefix: Name = ""
+    name: Name | None = None
+    description: str | None = Field(default=None, max_length=512)
+    cover: UUID | None = None
+    sort: Literal["asc", "desc"] | None = None
 
-
-class _Counts(BaseModel):
-    waiting: StrictInt
-    active: StrictInt
-    failed: StrictInt
-    delayed: StrictInt
-    completed: StrictInt
-
-
-class _Queue(BaseModel):
-    name: Literal[
-        "thumbnailGeneration",
-        "metadataExtraction",
-        "videoConversion",
-        "faceDetection",
-        "facialRecognition",
-        "smartSearch",
-        "duplicateDetection",
-        "backgroundTask",
-        "storageTemplateMigration",
-        "migration",
-        "search",
-        "sidecar",
-        "library",
-        "notifications",
-        "backupDatabase",
-        "ocr",
-        "workflow",
-        "integrityCheck",
-        "editor",
-    ]
-    isPaused: StrictBool
-    statistics: _Counts
-
-
-class _Member(BaseModel):
-    id: UUID
-    ownerId: UUID
-    type: Literal["IMAGE", "VIDEO"]
-    visibility: Literal["timeline"]
-    isOffline: StrictBool
-    isArchived: StrictBool
-    isTrashed: StrictBool
-    updatedAt: AwareDatetime
-    checksum: str = Field(min_length=1, max_length=256)
+    @classmethod
+    def parse(cls, value: str, *, create: bool = False) -> "_Options":
+        options = cls.model_validate_json(value)
+        if not options.model_fields_set or (
+            create and (not options.name or options.cover or options.sort)
+        ):
+            raise Refused
+        if options.name is not None:
+            title(options.name)
+        if options.description and not options.description.isprintable():
+            raise Refused
+        if any(getattr(options, k) is None for k in options.model_fields_set - {"description"}):
+            raise Refused
+        return options
 
 
 class _Result(BaseModel):
@@ -148,7 +70,23 @@ class _Result(BaseModel):
     success: StrictBool
 
 
+class _Sharing(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    expires: str
+    description: Name | None = None
+
+
+def _link_settings(value: str) -> tuple[datetime, str | None]:
+    options = (
+        _Sharing.model_validate_json(value) if value.startswith("{") else _Sharing(expires=value)
+    )
+    if options.description and not options.description.isprintable():
+        raise Refused
+    return expiry(options.expires, datetime.now(UTC)), options.description or None
+
+
 class _Link(BaseModel):
+    description: Name | None = None
     id: UUID
     userId: UUID
     key: str = Field(pattern=r"^[a-zA-Z0-9_-]{16,256}$", repr=False)
@@ -157,7 +95,7 @@ class _Link(BaseModel):
     allowUpload: StrictBool
     showMetadata: StrictBool
     expiresAt: AwareDatetime
-    assets: list[_Member] = Field(min_length=1, max_length=25)
+    assets: list[Member] = Field(min_length=1, max_length=25)
     album: None = None
     slug: None = None
 
@@ -170,144 +108,52 @@ class _Prepared:
     cameras: tuple[tuple[str, int], ...] = ()
 
 
-class Collections:
+class Collections(Directory):
     grants = {
         **{
             action: frozenset({"album.read", "asset.read", grant})
             for action, grant in _ALBUM_OPS.items()
         },
         "share_create": frozenset(
-            {"asset.read", "sharedLink.read", "sharedLink.create", "sharedLink.delete"}
+            {
+                "asset.read",
+                "album.read",
+                "sharedLink.read",
+                "sharedLink.create",
+                "sharedLink.delete",
+            }
         ),
         "share_revoke": frozenset({"sharedLink.read", "sharedLink.delete"}),
     }
 
-    def __init__(self, api: Api):
-        self._api = api
+    def __init__(
+        self,
+        api: Api,
+        *,
+        receipts: LinkReceipts | None = None,
+        share_prefix: str | None = None,
+        hidden_people: bool = False,
+    ):
+        super().__init__(api, hidden_people=hidden_people)
+        if share_prefix is not None and not share_prefix.strip():
+            raise Refused
+        self._prefix = share_prefix
+        self._receipts = receipts
         self._links: dict[UUID, str] = {}
         self._prepared: ContextVar[_Prepared | None] = ContextVar("collection_change", default=None)
 
-    def supports(self, category: str) -> bool:
-        if category == "queues":
-            return self._api.admin and "queue.read" in self._api.scopes
-        return category in _DIRECTORY and _DIRECTORY[category] in self._api.scopes
-
-    async def queues(self) -> tuple[QueueStatus, ...]:
-        if not self.supports("queues"):
-            raise Unavailable
-        required = frozenset({"queue.read"})
+    async def discover(self, value: str) -> EventReport:
+        required = frozenset({"album.read", "asset.read"})
         await self._api.require(required)
         try:
-            rows = TypeAdapter(list[_Queue]).validate_python(
-                await self._api.request("GET", "queues")
-            )
-        except ValueError:
-            raise Unavailable from None
-        if len({q.name for q in rows}) != len(rows):
-            raise Unavailable
-        await self._api.require(required)
-        return tuple(QueueStatus(q.name, q.isPaused, **q.statistics.model_dump()) for q in rows)
-
-    def _item(self, category: Category, row: object) -> CatalogItem | None:
-        if category == "albums":
-            if not self._api.private_album(row):
-                return None
-            return _Album.model_validate(row).item()
-        if category == "people":
-            person = _Person.model_validate(row)
-            if person.isHidden or person.sharedBy or person.sharedWith:
-                return None
-            return CatalogItem(person.id, person.name or None, favorite=person.isFavorite)
-        tag = _Tag.model_validate(row)
-        return CatalogItem(tag.id, tag.name, parent=tag.parentId, hierarchy=tag.value)
-
-    async def catalog(
-        self, category: Category, *, uid: UUID | None = None, name: str = "", page: int = 1
-    ) -> CatalogPage:
-        if category not in _DIRECTORY or not 1 <= page <= 1000 or len(name) > 128:
-            raise Unavailable
-        required = frozenset({_DIRECTORY[category]})
-        await self._api.require(required)
-        try:
-            result = await self._catalog(category, uid, name, page)
-        except (IndexError, TypeError, ValueError, KeyError, AttributeError):
+            report = await discover(self, value)
+        except (Refused, ValueError, TypeError, OverflowError, AttributeError, KeyError):
             raise Unavailable from None
         await self._api.require(required)
-        return result
+        return report
 
-    async def _catalog(
-        self, category: Category, uid: UUID | None, name: str, page: int
-    ) -> CatalogPage:
-        if uid is not None:
-            row = await self._api.request("GET", f"{category}/{uid}")
-            found = self._item(category, row)
-            if found is None or found.id != uid:
-                raise Unavailable
-            return CatalogPage((found,), False)
-        more = False
-        offset = 0
-        if category == "people":
-            params = {"page": str(page), "size": "25", "withHidden": "false"}
-            if name:
-                params["name"] = name
-            data = await self._api.request("GET", "people", params=params)
-            rows = data["people"]
-            more = data.get("hasNextPage", len(rows) == 25)
-            if type(more) is not bool or len(rows) > 25:
-                raise Unavailable
-        else:
-            rows = await self._api.request("GET", category)
-            offset = (page - 1) * 25
-        if not isinstance(rows, list):
-            raise Unavailable
-        entries = []
-        seen = set()
-        for row in rows:
-            item = self._item(category, row)
-            if item is None or normalized(name) not in normalized(
-                item.hierarchy or item.name or ""
-            ):
-                continue
-            if item.id in seen:
-                raise Unavailable
-            seen.add(item.id)
-            entries.append(item)
-        if category != "people":
-            entries.sort(key=lambda r: (normalized(r.name or ""), str(r.id)))
-        return CatalogPage(tuple(entries[offset : offset + 25]), more or len(entries) > offset + 25)
-
-    def _ids(self, items: list[_Member]) -> frozenset[UUID]:
-        ids = frozenset(m.id for m in items)
-        if len(ids) != len(items) or any(
-            m.ownerId != self._api.owner or m.isOffline or m.isArchived or m.isTrashed
-            for m in items
-        ):
-            raise Unavailable
-        return ids
-
-    async def _album(self, uid: UUID) -> tuple[_Album, list[_Member]]:
-        album = _Album.model_validate(await self._api.album(uid))
-        if album.id != uid or album.assetCount > 25:
-            raise Unavailable
-        path, body = request(Query(albums=(uid,), limit=25), None)
-        data = (await self._api.request("POST", path, body=body))["assets"]
-        members = TypeAdapter(list[_Member]).validate_python(data["items"])
-        ids = self._ids(members)
-        if (
-            data["nextCursor"] is not None
-            or len(ids) != album.assetCount
-            or album.albumThumbnailAssetId is not None
-            and album.albumThumbnailAssetId not in ids
-        ):
-            raise Unavailable
-        return album, sorted(members, key=lambda m: m.id)
-
-    async def _unique(self, title: str) -> None:
-        rows = await self._api.request("GET", "albums", params={"isOwned": "true"})
-        if not isinstance(rows, list) or any(
-            normalized(row["albumName"]) == normalized(title) for row in rows
-        ):
-            raise Refused
+    def _known(self, uid: UUID) -> str | None:
+        return self._links.get(uid) or (self._receipts.lookup(uid) if self._receipts else None)
 
     async def inspect(self, intent: Intent) -> str:
         self._prepared.set(None)
@@ -326,35 +172,58 @@ class Collections:
         action = intent.action
         uid = intent.target
         if action == "share_revoke":
-            if uid is None or uid not in self._links:
+            if uid is None:
                 raise Refused
-            link_state = await self._link(uid)
-            if self._signature(link_state) != self._links[uid]:
+            signature = self._known(uid)
+            if not signature or self._signature(await self._link(uid)) != signature:
                 raise Refused
-            return self._links[uid], _Prepared(intent)
+            return signature, _Prepared(intent)
         selected = []
         cameras: Counter[str] = Counter()
         event = None
         if action == "event_file":
-            event = Event(**_Event.model_validate_json(intent.value).model_dump())
+            event = Settings.model_validate_json(intent.value).event()
+            if event.auto_number:
+                raise Refused
+        observed = []
         for aid in intent.ids:
             row = await self._api.asset(aid)
-            selected.append(_Member.model_validate(row))
+            selected.append(Member.model_validate(row))
+            if event or action == "share_create":
+                memberships = await self.memberships(aid)
+                if memberships is None:
+                    raise Refused
+                observed.append(memberships)
+                if (
+                    action == "share_create"
+                    and self._prefix is not None
+                    and not any(n.startswith(self._prefix) for n in memberships.values())
+                ):
+                    raise Refused
+                if (
+                    event
+                    and event.album_prefix
+                    and any(n.startswith(event.album_prefix) for n in memberships.values())
+                ):
+                    raise Refused
             if event:
                 model = (row.get("exifInfo") or {}).get("model")
-                if not event.includes(
-                    datetime.fromisoformat(row["fileCreatedAt"]), model, row["originalFileName"]
-                ):
+                if not matches(event, selected[-1]):
                     raise Refused
                 cameras[model or "unknown"] += 1
         if self._ids(selected) != frozenset(intent.ids):
             raise Refused
-        state: dict[str, object] = {"assets": [m.model_dump(mode="json") for m in selected]}
+        state: dict[str, object] = {
+            "assets": [m.model_dump(mode="json") for m in selected],
+            "memberships": [sorted((str(i), n) for i, n in r.items()) for r in observed],
+        }
         if action == "share_create":
-            expiry(intent.value, datetime.now(UTC))
+            _link_settings(intent.value)
             return state, _Prepared(intent)
         if action in {"album_create", "event_file"}:
             title = event.album if event else intent.value
+            if not event and title.startswith("{"):
+                title = _Options.parse(title, create=True).name or ""
             await self._unique(title)
             return state, _Prepared(intent, frozenset(intent.ids), title, tuple(cameras.items()))
         if uid is None:
@@ -365,17 +234,21 @@ class Collections:
         state["members"] = [m.model_dump(mode="json") for m in members]
         ids = frozenset(intent.ids)
         if action == "album_add":
-            if current & ids or len(current | ids) > 25:
+            if current & ids or len(current | ids) > 10000:
                 raise Refused
             current = current | ids
         elif action == "album_remove":
             if not ids <= current:
                 raise Refused
             current = current - ids
-        elif action in _PATCH:
-            if action == "album_rename":
-                await self._unique(intent.value)
-            if action == "album_cover" and intent.related not in current:
+        elif action in _PATCH or action == "album_update":
+            fields = self._patch(intent)
+            if "albumName" in fields:
+                await self._unique(str(fields["albumName"]), uid)
+            if (
+                "albumThumbnailAssetId" in fields
+                and UUID(str(fields["albumThumbnailAssetId"])) not in current
+            ):
                 raise Refused
             if self._matches(album, intent):
                 raise Refused
@@ -383,6 +256,18 @@ class Collections:
 
     @staticmethod
     def _patch(intent: Intent) -> dict[str, object]:
+        if intent.action == "album_update":
+            options = _Options.parse(intent.value)
+            names = {
+                "name": "albumName",
+                "cover": "albumThumbnailAssetId",
+                "sort": "order",
+                "description": "description",
+            }
+            return {
+                names[k]: v or None
+                for k, v in options.model_dump(mode="json", exclude_unset=True).items()
+            }
         return {
             _PATCH[intent.action]: str(intent.related) if intent.related else intent.value or None
         }
@@ -408,7 +293,12 @@ class Collections:
         uid = intent.target
         action = intent.action
         if action in {"album_create", "event_file"}:
-            body = {"albumName": prepared.title, "assetIds": list(map(str, intent.ids))}
+            body: dict[str, object] = {
+                "albumName": prepared.title,
+                "assetIds": list(map(str, intent.ids)),
+            }
+            if action == "album_create" and intent.value.startswith("{"):
+                body["description"] = _Options.parse(intent.value, create=True).description or None
             created = await self._api.request("POST", "albums", body=body)
             uid = UUID(created["id"])
         elif uid is None:
@@ -418,7 +308,7 @@ class Collections:
             for member in prepared.members:
                 await self._api.asset(member)
             return {"album_id": str(uid), "deleted": True, "preserved": len(prepared.members)}
-        elif action in _PATCH:
+        elif action in _PATCH or action == "album_update":
             response = await self._api.request("PATCH", f"albums/{uid}", body=self._patch(intent))
             if response["id"] != str(uid):
                 raise Unavailable
@@ -443,7 +333,13 @@ class Collections:
             and album.albumName != prepared.title
         ):
             raise Unavailable
-        if action in _PATCH and not self._matches(album, intent):
+        if (
+            action == "album_create"
+            and intent.value.startswith("{")
+            and (album.description or None) != body["description"]
+        ):
+            raise Unavailable
+        if (action in _PATCH or action == "album_update") and not self._matches(album, intent):
             raise Unavailable
         if action == "album_remove":
             for removed in intent.ids:
@@ -467,6 +363,7 @@ class Collections:
                 str(link.userId),
                 link.expiresAt.isoformat(),
                 link.key,
+                link.description,
                 sorted(map(str, self._ids(link.assets))),
             )
         )
@@ -480,13 +377,15 @@ class Collections:
     async def _share(self, intent: Intent) -> dict[str, object]:
         if intent.action == "share_revoke":
             uid = intent.target
-            if uid is None or uid not in self._links:
+            if uid is None or not self._known(uid):
                 raise Refused
             await self._delete("shared-links", uid)
+            if self._receipts:
+                self._receipts.forget(uid)
             self._links.pop(uid, None)
             return {"link_id": str(uid), "revoked": True}
-        until = expiry(intent.value, datetime.now(UTC))
-        body = {
+        until, description = _link_settings(intent.value)
+        body: dict[str, object] = {
             "type": "INDIVIDUAL",
             "assetIds": list(map(str, intent.ids)),
             "allowDownload": False,
@@ -494,15 +393,20 @@ class Collections:
             "showMetadata": False,
             "expiresAt": until.isoformat().replace("+00:00", "Z"),
         }
+        if description:
+            body["description"] = description
         created = _Link.model_validate(await self._api.request("POST", "shared-links", body=body))
         link = await self._link(created.id)
         if (
             link.expiresAt != until
+            or (link.description or None) != description
             or self._ids(link.assets) != frozenset(intent.ids)
             or self._signature(link) != self._signature(created)
         ):
             raise Unavailable
         self._links[link.id] = self._signature(link)
+        if self._receipts:
+            self._receipts.remember(link.id, self._links[link.id])
         return {
             "link_id": str(link.id),
             "expires": until.isoformat(),

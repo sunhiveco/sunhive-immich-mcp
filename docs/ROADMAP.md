@@ -4,7 +4,7 @@ Targets describe planned releases. No release has shipped. M0 and M1 form the me
 
 M2–M4 include the v4 adapter, two MCP transports and a disposable integration test. M5 checks identity, visibility and album overlap. M6–M7 cover typed searches, bounded counts and sheet-level discovery. M8 provides previews, thumbnails and contact sheets.
 
-Before live validation, check direct asset sharing, redaction and worker isolation. Disposable tests cover semantic search, OCR and graphical selection. Verify each intended desktop application separately. The writer can read queue counters only with administrator opt-in and queue.read. Face thumbnails stay disabled. Native HDR and JPEG XL processing remain outside the supported rendering path. See [pilot gates](PRODUCTION_TESTING.md).
+Before live validation, check direct asset sharing, redaction and worker isolation. Disposable tests cover semantic search, OCR and graphical selection. Verify each intended desktop application separately. The writer can read queue counters only with administrator opt-in and queue.read. Private face thumbnails require explicit opt-in and person.read. Native HDR and JPEG XL processing remain outside the supported rendering path. See [pilot gates](PRODUCTION_TESTING.md).
 
 ## Current development status
 
@@ -15,13 +15,13 @@ These entries describe code in the development tree. Acceptance requires recorde
 | Milestones | Available in development | Remaining work or evidence |
 |---|---|---|
 | M5–M9 | Scoped photo browsing, read profiles and writer-only [directory](COLLECTIONS.md) and [scan](INSIGHTS.md) tools | Direct asset sharing checks, large-library behavior, desktop client and rendering evidence |
-| M10 | Permission-aware reads, explicit writer actions, terminal review, expiry, state fingerprints, replay prevention and generated undo | Durable reconciliation after disconnect, remote undo where possible and concurrent-write handling |
+| M10 | Permission-aware reads, explicit writer actions, terminal review, expiry, state fingerprints, replay prevention, generated undo and reviewed metadata undo | Durable reconciliation after disconnect, extended remote undo and concurrent-write handling |
 | M11–M12 | Draft edits, local generated archive, [metadata and stack actions](METADATA.md), private albums and membership | Native reversible edits, durable remote lineage, account-wide change review and per-action v4 validation |
-| M13 | [Reviewed transfers](TRANSFERS.md), local JPEG imports, sanitized preview uploads, approved draft publication, private original and ZIP exports, session cleanup | Full-resolution derived images, native resumable uploads, restart recovery, broader formats and handoffs |
-| M14 | [Expiring links and event filing](COLLECTIONS.md), selected trash and restore, job requests, queue status and people merges | Direct face correction, event automation, job completion, merge side effects and link recovery across sessions |
+| M13 | [Reviewed transfers](TRANSFERS.md), local and allowlisted imports, resumable private staging, sanitized preview uploads, approved draft publication, private original and ZIP exports, session cleanup | Full-resolution derived images, native multipart sessions and reconciliation, broader formats and handoffs |
+| M14 | [Expiring links and event filing](COLLECTIONS.md), selected trash and restore, job requests, queue status and people merges | Unattended event automation, per-job completion and merge side effects |
 | M15 | [SDR thumbnail evaluation and rankings](CURATION.md), event and book suggestions | Original and HDR evaluation, representative visual acceptance and false-positive analysis |
 | M16–M17 | Local presets, batches, compositions, horizontal stitching and [model approval contract](ENHANCEMENT.md) | Validated providers, advanced geometry, full-resolution processing and verified multi-source publication |
-| M18 | [62 reference tool mappings](FEATURE_PARITY.md), permissions, tests and intentional restrictions | Close behavior gaps and record passing evidence independently of feature names |
+| M18 | [62 reference tool mappings](FEATURE_PARITY.md), permissions, tests and intentional restrictions | Compare release limits and record passing evidence for every option |
 | M19–M20 | [Release checklist](RELEASE_CHECKLIST.md), archive recovery and demo guide | Compatibility matrix, independent security review, client and performance measurements, authorized release |
 | M21 | Book plans, proposed event labels and offline checks of separate profiles | Scheduling, additional models, interactive configuration, administrative interface and book output |
 

@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 
 from sunhive_immich.domain.operations import (
     APPROVAL_SECONDS,
+    MAX_METADATA_BATCH,
     Action,
     Actor,
     Change,
@@ -67,7 +68,8 @@ class Operations:
             if inverse is not None and (
                 inverse.target != change.target
                 or inverse.action != change.action
-                or change.action not in {Action.RENAME_ALBUM, Action.FAVORITE, Action.ORGANIZE}
+                or change.action
+                not in {Action.RENAME_ALBUM, Action.FAVORITE, Action.ORGANIZE, Action.REMOTE}
             ):
                 raise Refused
             return state
@@ -76,7 +78,14 @@ class Operations:
             raise Refused from None
 
     async def preview(self, changes: tuple[Change, ...]) -> Plan:
-        if type(changes) is not tuple or not 1 <= len(changes) <= 25:
+        if (
+            type(changes) is not tuple
+            or not 1 <= len(changes) <= MAX_METADATA_BATCH
+            or (
+                len(changes) > 25
+                and any(not isinstance(c, Change) or c.action != Action.REMOTE for c in changes)
+            )
+        ):
             raise Refused
         if any(type(c) is not Change for c in changes) or len({c.target for c in changes}) != len(
             changes

@@ -8,6 +8,7 @@ from collections import Counter, defaultdict
 from datetime import date
 from itertools import pairwise
 from uuid import UUID
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sunhive_immich.domain.photos import Asset, Label, Unavailable
 
@@ -95,11 +96,46 @@ def largest(
     items: list[Asset], *, minimum_bytes: int = 0, limit: int = 5
 ) -> list[dict[str, object]]:
     """Rank known sizes with a deterministic order for equal-size assets."""
-    if minimum_bytes < 0 or not 1 <= limit <= 25:
+    if minimum_bytes < 0 or not 1 <= limit <= 100:
         raise Unavailable
     eligible = (a for a in _distinct(items) if a.size is not None and a.size >= minimum_bytes)
     ranked = sorted(eligible, key=lambda a: (-_bytes(a), str(a.id)))
     return [{"id": str(a.id), "bytes": _bytes(a)} for a in ranked[:limit]]
+
+
+def activity(
+    items: list[Asset], field: str = "taken", timezone: str | None = None
+) -> dict[str, object]:
+    """Count distinct assets by calendar day using the selected clock."""
+    if field not in {"taken", "upload"}:
+        raise Unavailable
+    days: Counter[str] = Counter()
+    missing = 0
+    try:
+        zone = ZoneInfo(timezone) if timezone else None
+        for asset in _distinct(items):
+            stamp = asset.taken if field == "taken" else asset.uploaded
+            if stamp is None or (zone and stamp.utcoffset() is None):
+                missing += 1
+                continue
+            day = (stamp.astimezone(zone) if zone else stamp).date().isoformat()
+            days[day] += 1
+    except (ValueError, OverflowError, ZoneInfoNotFoundError):
+        raise Unavailable from None
+    busiest = max(days.values(), default=0)
+    return {
+        "date_field": field,
+        "timezone": timezone,
+        "unknown_dates": missing,
+        "earliest": min(days, default=None),
+        "latest": max(days, default=None),
+        "active_days": len(days),
+        "by_day": dict(sorted(days.items())),
+        "by_month": dict(sorted(Counter(d[:7] for d in days.elements()).items())),
+        "by_year": dict(sorted(Counter(d[:4] for d in days.elements()).items())),
+        "busiest_count": busiest,
+        "busiest_days": sorted(day for day, count in days.items() if count == busiest),
+    }
 
 
 def summarize(items: list[Asset], on_day: date | None = None) -> dict[str, object]:
@@ -110,10 +146,8 @@ def summarize(items: list[Asset], on_day: date | None = None) -> dict[str, objec
     """
     assets = _distinct(items)
     ids = {a.id for a in assets}
-    days = Counter(a.taken.date().isoformat() for a in assets)
     known = [a for a in assets if a.size is not None and a.size >= 0]
     duplicates = _groups(assets, duplicates=True)
-    busiest = max(days.values(), default=0)
     memories: list[str] = []
     if on_day is not None:
         for item in assets:
@@ -127,11 +161,7 @@ def summarize(items: list[Asset], on_day: date | None = None) -> dict[str, objec
         "videos": sum(a.kind == "VIDEO" for a in assets),
         "favorites": sum(a.favorite for a in assets),
         "unfiled": sum(not a.albums for a in assets),
-        "active_days": len(days),
-        "by_day": dict(sorted(days.items())),
-        "by_month": dict(Counter(day[:7] for day in days.elements())),
-        "by_year": dict(Counter(day[:4] for day in days.elements())),
-        "busiest_days": sorted(day for day, count in days.items() if count == busiest),
+        **activity(assets),
         "cities": dict(Counter(a.city for a in assets if a.city)),
         "countries": dict(Counter(a.country for a in assets if a.country)),
         "folders": dict(Counter(a.folder for a in assets if a.folder)),

@@ -6,6 +6,7 @@ import re
 from dataclasses import asdict, dataclass
 from uuid import UUID
 
+from sunhive_immich.domain.metadata import asset_limit
 from sunhive_immich.domain.operations import Action, Change, Refused
 
 
@@ -31,7 +32,12 @@ class Intent:
         if (
             not re.fullmatch("[a-z][a-z0-9_]{1,48}", self.action)
             or type(self.ids) is not tuple
-            or len(self.ids) > 25
+            or len(self.ids)
+            > (
+                1000
+                if self.action in {"album_create", "album_add", "album_remove", "event_file"}
+                else asset_limit(self.action)
+            )
             or len(set(self.ids)) != len(self.ids)
             or any(type(i) is not UUID or not i.int for i in self.ids)
             or any(

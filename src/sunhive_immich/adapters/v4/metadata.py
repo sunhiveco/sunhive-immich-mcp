@@ -1,5 +1,6 @@
 """Prepare exact v4 requests at inspection. Only the reviewed writer dispatches them."""
 
+import json
 from contextvars import ContextVar
 from datetime import datetime
 from uuid import UUID
@@ -22,18 +23,11 @@ from sunhive_immich.domain.operations import Refused
 from sunhive_immich.domain.photos import Unavailable
 from sunhive_immich.domain.writes import Intent, fingerprint
 
-_EDITS = {
-    "favorite",
-    "rating",
-    "caption",
-    "append_caption",
-    "archive",
-    "unarchive",
-    "location",
-    "capture_time",
-    "shift_seconds",
-}
+_EDITS = rules.ASSET_FIELDS | {"update_metadata"}
 _TAGS = {
+    "tag_paths": "tag.create",
+    "tag_many": "tag.asset",
+    "untag_many": "tag.asset",
     "create_tag": "tag.create",
     "rename_tag": "tag.update",
     "delete_tag": "tag.delete",
@@ -42,6 +36,8 @@ _TAGS = {
     "untag": "tag.asset",
 }
 _PEOPLE = {
+    "person_face",
+    "reassign_face",
     "rename_person",
     "favorite_person",
     "hide_person",
@@ -59,6 +55,13 @@ _STACKS = {
 
 def _edit(i: Intent, asset: Row) -> Row:
     match i.action:
+        case "update_metadata":
+            body: Row = {}
+            for action, value in rules.changes(i.value).items():
+                body.update(_edit(Intent(action, i.target, value=value), asset))
+            return body
+        case "timezone":
+            return {"timeZone": rules.zone(i.value)}
         case "favorite":
             return {"isFavorite": rules.boolean(i.value)}
         case "rating":
@@ -91,39 +94,79 @@ def _edit(i: Intent, asset: Row) -> Row:
 
 
 def _verify_edit(row: Row, body: Row) -> None:
-    if "visibility" in body or "isFavorite" in body:
-        matches(row, body)
-    elif "dateTimeOriginal" in body:
-        if datetime.fromisoformat(row["fileCreatedAt"]) != datetime.fromisoformat(
-            body["dateTimeOriginal"]
-        ):
-            raise Refused
-    else:
-        exif = record(row.get("exifInfo"))
-        if "latitude" in body:
-            for key in ("latitude", "longitude"):
+    for key, value in body.items():
+        if key in {"visibility", "isFavorite"}:
+            matches(row, {key: value})
+        elif key == "dateTimeOriginal":
+            if datetime.fromisoformat(row["fileCreatedAt"]) != datetime.fromisoformat(value):
+                raise Refused
+        else:
+            exif = record(row.get("exifInfo"))
+            if key in {"latitude", "longitude"}:
                 if (
                     type(exif.get(key)) not in (float, int)
-                    or not abs(exif[key] - body[key]) <= 0.000001
+                    or not abs(exif[key] - value) <= 0.000001
                 ):
                     raise Refused
-        elif body == {"description": None} and exif.get("description") == "":
-            return
+            elif not (key == "description" and value is None and exif.get(key) == ""):
+                matches(exif, {key: value})
+
+
+def _inverse(i: Intent, asset: Row) -> Intent | None:
+    """Only offer reversal if the exact prior values fit a supported request."""
+    fields = rules.changes(i.value) if i.action == "update_metadata" else {i.action: i.value}
+    restore: dict[str, str] = {}
+    try:
+        for key in fields:
+            if key == "favorite" and type(asset.get("isFavorite")) is bool:
+                restore[key] = "true" if asset["isFavorite"] else "false"
+            elif key in {"archive", "unarchive"}:
+                restore["archive" if asset["visibility"] == "archive" else "unarchive"] = ""
+            elif key in {"append_caption", "caption"}:
+                caption = asset["exifInfo"]["description"]
+                restore["caption"] = rules.caption("" if caption is None else caption)
+            elif key == "rating":
+                rating = asset["exifInfo"]["rating"]
+                restore[key] = "clear" if rating is None else str(rating)
+            elif key in {"capture_time", "shift_seconds"}:
+                restore["capture_time"] = rules.capture(asset["fileCreatedAt"]).isoformat()
+            elif key == "timezone":
+                restore[key] = rules.zone(asset["exifInfo"]["timeZone"])
+            elif key == "location":
+                exif = asset["exifInfo"]
+                restore[key] = f"{exif['latitude']},{exif['longitude']}"
+            else:
+                return None
+        if i.action == "update_metadata":
+            inverse = Intent(i.action, i.target, value=json.dumps(restore, sort_keys=True))
         else:
-            matches(exif, body)
+            name, value = next(iter(restore.items()))
+            inverse = Intent(name, i.target, value=value)
+        if _edit(inverse, asset) == _edit(i, asset):
+            return None
+        return inverse
+    except (Refused, KeyError, ValueError, TypeError, AttributeError):
+        return None
 
 
 async def _asset_request(api: Api, i: Intent) -> Request:
     if i.action in _EDITS and i.target is not None:
         row = await api.asset(i.target)
-        return Request("PATCH", f"assets/{i.target}", _edit(i, row), row)
-    assets = [await api.asset(uid, trashed=i.action == "restore") for uid in i.ids]
+        fields = _edit(i, row)
+        if "timeZone" in fields:
+            return Request("PATCH", "assets", {"ids": [str(i.target)], **fields}, row)
+        return Request("PATCH", f"assets/{i.target}", fields, row)
     ids = list(map(str, i.ids))
     if i.action == "reprocess":
         name = rules.job(i.value)
-        if name == "transcode-video" and any(a["type"] != "VIDEO" for a in assets):
-            raise Refused
-        return Request("POST", "assets/jobs", {"assetIds": ids, "name": name}, assets)
+        revisions: list[str] = []
+        for uid in i.ids:
+            asset = await api.asset(uid)
+            if name == "transcode-video" and asset["type"] != "VIDEO":
+                raise Refused
+            revisions.append(fingerprint(asset))
+        return Request("POST", "assets/jobs", {"assetIds": ids, "name": name}, revisions)
+    assets = [await api.asset(uid, trashed=i.action == "restore") for uid in i.ids]
     if any(a.get("livePhotoVideoId") or a.get("stack") or a.get("libraryId") for a in assets):
         raise Refused
     if i.action == "restore":
@@ -136,10 +179,19 @@ async def _asset_request(api: Api, i: Intent) -> Request:
     raise Refused
 
 
-async def _verify_asset(api: Api, i: Intent, request: Request, result: object) -> Row:
+async def _verify_asset(
+    api: Api, i: Intent, request: Request, result: object, revision: ContextVar[str | None]
+) -> Row:
     if i.action in _EDITS and i.target:
-        record(result, i.target)
-        _verify_edit(await api.asset(i.target), request.body or {})
+        fields = dict(request.body or {})
+        if request.path == "assets":
+            if result is not None or fields.pop("ids") != [str(i.target)]:
+                raise Refused
+        else:
+            record(result, i.target)
+        verified = await api.asset(i.target)
+        _verify_edit(verified, fields)
+        revision.set(fingerprint(verified))
         return {"asset_id": str(i.target), "verified": True}
     if i.action == "restore":
         if type(record(result).get("count")) is not int:
@@ -169,7 +221,20 @@ class Metadata:
         },
         **{
             a: frozenset(
-                {"person.read", "person.merge" if a == "merge_people" else "person.update"}
+                {
+                    "person.read",
+                    "person.merge"
+                    if a == "merge_people"
+                    else "person.reassign"
+                    if a == "reassign_face"
+                    else "person.update",
+                }
+                | (
+                    {"asset.read", "album.read", "face.read"}
+                    if a in {"person_face", "reassign_face"}
+                    else set()
+                )
+                | ({"person.statistics"} if a == "merge_people" else set())
             )
             for a in _PEOPLE
         },
@@ -181,11 +246,24 @@ class Metadata:
 
     def __init__(self, api: Api) -> None:
         self.api = api
+        self._inverse: ContextVar[Intent | None] = ContextVar("metadata_inverse", default=None)
+        self._revision: ContextVar[str | None] = ContextVar("metadata_revision", default=None)
         self._prepared: ContextVar[tuple[Intent, Request] | None] = ContextVar(
             "metadata_request", default=None
         )
 
+    def inverse(self, intent: Intent) -> Intent | None:
+        prepared = self._prepared.get()
+        if prepared is None or prepared[0] != intent:
+            raise Refused
+        return self._inverse.get()
+
+    def asset_revision(self) -> str | None:
+        return self._revision.get()
+
     async def inspect(self, intent: Intent) -> str:
+        self._inverse.set(None)
+        self._revision.set(None)
         self._prepared.set(None)
         i = intent
         ids = (*i.ids, i.target, i.related)
@@ -219,6 +297,10 @@ class Metadata:
                 request = await stack_request(self.api, i)
             else:
                 request = await _asset_request(self.api, i)
+            if i.action in _EDITS:
+                row = record(request.snapshot, i.target)
+                self._revision.set(fingerprint(row))
+                self._inverse.set(_inverse(i, row))
             digest = fingerprint(
                 [
                     str(self.api.owner),
@@ -231,7 +313,9 @@ class Metadata:
             )
         except (KeyError, AttributeError, ValueError, TypeError, OverflowError):
             raise Refused from None
-        self._prepared.set((i, Request(request.method, request.path, request.body, None)))
+        self._prepared.set(
+            (i, Request(request.method, request.path, request.body, None, request.check))
+        )
         return digest
 
     async def apply(self, intent: Intent) -> dict[str, object]:
@@ -241,6 +325,8 @@ class Metadata:
         if prepared is None or prepared[0] != intent:
             raise Refused
         i, request = prepared
+        self._inverse.set(None)
+        self._revision.set(None)
         try:
             result = await self.api.request(request.method, request.path, body=request.body)
             if i.action in _TAGS:
@@ -249,7 +335,7 @@ class Metadata:
                 return await verify_person(self.api, i, request, result)
             if i.action in _STACKS:
                 return await verify_stack(self.api, i, request, result)
-            return await _verify_asset(self.api, i, request, result)
+            return await _verify_asset(self.api, i, request, result, self._revision)
         except (Refused, KeyError, AttributeError, ValueError, TypeError, OverflowError):
             # Once dispatched, mismatches or failed read-back are ambiguous.
             raise Unavailable from None

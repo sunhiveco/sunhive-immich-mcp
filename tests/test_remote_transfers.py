@@ -330,3 +330,239 @@ def test_container_signature_and_truncation():
     for invalid in (video[:-1], video.replace(b"mp42", b"heic"), JPEG[:-1]):
         with pytest.raises(Unavailable):
             identify_original(invalid)
+
+
+def test_resumable_staging_recovery_and_receipts(tmp_path):
+    from sunhive_immich.adapters.database.sqlite.staging import UploadJournal
+
+    now = 5
+
+    def session(owner=OWNER):
+        return Transfers(lambda: now, journal=UploadJournal(tmp_path, owner), originals=True)
+
+    first = session()
+    handle = first.begin(len(JPEG), digest(JPEG))
+    first.append(handle, 0, JPEG[:4])
+    with pytest.raises(Unavailable):
+        session(uuid4()).status(handle)
+    resumed = session()
+    assert resumed.begin(len(JPEG), digest(JPEG)) == handle
+    assert resumed.status(handle).received == 4
+    assert resumed.append(handle, 0, JPEG[:4]).received == 4
+    with pytest.raises(Unavailable):
+        resumed.append(handle, 0, b"bad!")
+    resumed.append(handle, 4, JPEG[4:])
+    assert session().finish(handle) == JPEG
+    assert session().status(handle).state == "uncertain"
+    with pytest.raises(Unavailable):
+        resumed.finish(handle)
+    resumed.record(handle, "created")
+    assert session().status(handle).state == "created"
+    now += 86401
+    with pytest.raises(Unavailable):
+        session().status(handle)
+
+
+def test_staged_original_and_cancellation(tmp_path):
+    from sunhive_immich.adapters.database.sqlite.staging import UploadJournal
+
+    journal = UploadJournal(tmp_path, OWNER)
+    client = Session(tmp_path)
+    client.service.staging = Transfers(journal=journal, originals=True)
+    key = client.stage(JPEG)
+    assert asyncio.run(client.service.uploads([key], original=True))[0].status == "created"
+    assert Transfers(journal=journal).status(key).state == "created"
+    pending = client.stage(b"unused")
+    assert client.service.staging.cancel(pending) == 6
+    assert Transfers(journal=journal).status(pending).state == "cancelled"
+    with pytest.raises(Unavailable):
+        client.service.staging.begin(ORIGINAL_BYTES + 1, digest(b"unused"))
+
+
+def test_private_journal_rejects_alias(tmp_path):
+    from sunhive_immich.adapters.database.sqlite.staging import UploadJournal
+
+    (tmp_path / f"sunhive-uploads-{OWNER.hex}.sqlite3").symlink_to(tmp_path / "another")
+    with pytest.raises(Unavailable):
+        UploadJournal(tmp_path, OWNER)
+    assert not (tmp_path / "another").exists()
+
+
+def test_gallery_options_and_age_scan(tmp_path):
+    class Converted(Session):
+        async def export(self, frame, *, webp, edge, quality):
+            assert webp and edge == 96 and quality == 60
+            return b"fixture"
+
+    service = Converted(tmp_path).service
+    record = asyncio.run(
+        service.gallery("sheet", [1, 2], webp=True, edge=96, quality=60, template="scene-{number}")
+    )
+    with ZipFile(tmp_path / record.file) as bundle:
+        assert bundle.namelist() == ["scene-01.webp", "manifest.json"]
+        assert bundle.read("scene-01.webp") == b"fixture"
+    original = asyncio.run(service.original_gallery("sheet", [1], "source-{number}"))
+    with ZipFile(tmp_path / original.file) as bundle:
+        assert bundle.read("source-01.jpg") == JPEG
+    assert service.exports.aged(24) == []
+    assert service.exports.aged(0) == [record, original]
+    for template in ("../{number}", "{number.__class__}", "a/b{number}", "flat"):
+        with pytest.raises(Unavailable):
+            asyncio.run(service.gallery("sheet", [1], template=template))
+
+
+def test_staged_client_reference(tmp_path):
+    client = Session(tmp_path)
+    handle = client.stage(JPEG)
+    reference = f"sunhive:{handle}"
+    with pytest.raises(Unavailable):
+        asyncio.run(client.service.uploads([handle, reference]))
+    assert asyncio.run(client.service.uploads([reference]))[0].status == "created"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://approved.example/a.jpg",
+        "https://approved.example.evil/a.jpg",
+        "https://approved.example@other.example/a.jpg",
+        "https://approved.example:8080/a.jpg",
+        "https://approved.example/a.jpg?secret",
+        "https://approved.example/%2e%2e/secret",
+        "https://approved.example/a/../x.jpg",
+        "https://127.0.0.1/a.jpg",
+    ],
+)
+def test_allowlist_is_literal_and_path_restricted(url):
+    from sunhive_immich.adapters.url_import import HttpsImport
+
+    with pytest.raises(Unavailable):
+        HttpsImport(frozenset({"approved.example"})).host(url)
+
+
+def test_credential_free_download_pins_public_ip_and_rejects_redirects(monkeypatch):
+    import httpx
+
+    from sunhive_immich.adapters.url_import import HttpsImport
+
+    async def flow():
+        answers = ["8.8.8.8", "127.0.0.1"]
+        calls = []
+        status = 302
+
+        async def resolve(host, port, **kwargs):
+            assert host == "approved.example." and port == 443
+            return [(None, None, None, None, (address, 443)) for address in answers]
+
+        async def handle(transport, request):
+            calls.append(1)
+            assert request.url.host == "8.8.8.8"
+            assert (
+                request.headers["Host"] == request.extensions["sni_hostname"] == "approved.example"
+            )
+            assert not {"authorization", "x-api-key", "cookie"} & set(request.headers)
+            return httpx.Response(
+                status,
+                headers={"content-type": "image/jpeg", "location": "https://other.example/"},
+                stream=httpx.ByteStream(JPEG),
+            )
+
+        monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", resolve)
+        monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle)
+        source = HttpsImport(frozenset({"approved.example"}))
+        url = "https://approved.example/a.jpg"
+        with pytest.raises(Unavailable):
+            await source.fetch(url)
+        assert not calls
+        answers.pop()
+        with pytest.raises(Unavailable):
+            await source.fetch(url)
+        assert len(calls) == 1
+        status = 200
+        assert await source.fetch(url) == JPEG
+
+    asyncio.run(flow())
+
+
+@pytest.mark.parametrize(
+    "decisions,fetches,posts", [([False], 0, 0), ([True, False], 1, 0), ([True, True], 1, 1)]
+)
+def test_url_requires_two_independent_decisions(tmp_path, decisions, fetches, posts):
+    class Reviewed(Session):
+        calls = 0
+
+        def host(self, url):
+            return "approved.example"
+
+        async def fetch(self, url):
+            self.calls += 1
+            return JPEG
+
+        async def confirm(self, plan):
+            assert b"not-displayed" not in plan.steps[0].change.arguments
+            return decisions.pop(0)
+
+    client = Reviewed(tmp_path)
+    client.service.url_import = client
+    request = client.service.import_url("https://approved.example/not-displayed.jpg")
+    if fetches:
+        asyncio.run(request)
+    else:
+        with pytest.raises(Unavailable):
+            asyncio.run(request)
+    assert client.calls == fetches and client.api.posts == posts and not decisions
+
+
+class FolderSession(Session):
+    def __init__(self, directory):
+        super().__init__(directory)
+        self.library = self
+        self.renderer = self
+
+    async def require_asset(self, asset):
+        return SimpleNamespace(id=asset)
+
+    async def rendition(self, asset, *, preview):
+        assert preview
+        return JPEG
+
+    def render(self, frames, *, sheet):
+        assert not sheet
+        return frames[0]
+
+
+def test_browser_folder_and_verified_removal(tmp_path):
+    import json
+
+    service = FolderSession(tmp_path).service
+    ids = tuple(uuid4() for _ in range(200))
+    receipt = asyncio.run(service.folder(ids))
+    folder = tmp_path / receipt.file
+    assert folder.stat().st_mode & 0o777 == 0o700
+    manifest = (folder / "manifest.json").read_bytes()
+    assert digest(manifest) == receipt.sha256
+    assert len(json.loads(manifest)["items"]) == 200
+    assert (folder / "preview-200.jpg").read_bytes() == JPEG
+    assert receipt in service.exports.aged(0)
+    unexpected = folder / "unrelated"
+    unexpected.write_bytes(b"preserve")
+    with pytest.raises(Unavailable):
+        asyncio.run(service.cleanup(receipt.file, dry_run=False))
+    assert len(list(folder.iterdir())) == 202
+    unexpected.unlink()
+    asyncio.run(service.cleanup(receipt.file, dry_run=False))
+    assert not folder.exists()
+    single = asyncio.run(service.preview_file("sheet", 1))
+    assert single.file.endswith(".jpg")
+    assert (tmp_path / single.file).read_bytes() == JPEG
+
+
+def test_browser_folder_refuses_invalid_or_denied_selections(tmp_path):
+    session = FolderSession(tmp_path)
+    for ids in ((), (SOURCE, SOURCE), tuple(uuid4() for _ in range(201))):
+        with pytest.raises(Unavailable):
+            asyncio.run(session.service.folder(ids))
+    session.allow = False
+    with pytest.raises(Unavailable):
+        asyncio.run(session.service.folder((SOURCE,)))
+    assert not list(tmp_path.iterdir())

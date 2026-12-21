@@ -6,8 +6,9 @@ from uuid import UUID
 
 from sunhive_immich.adapters.v4.api import Api
 from sunhive_immich.domain import metadata as rules
+from sunhive_immich.domain.collections import normalized
 from sunhive_immich.domain.operations import Refused
-from sunhive_immich.domain.writes import Intent
+from sunhive_immich.domain.writes import Intent, fingerprint
 
 Row = dict[str, Any]
 
@@ -18,6 +19,7 @@ class Request:
     path: str
     body: Row | None
     snapshot: object
+    check: UUID | tuple[int, ...] | None = None
 
 
 def record(value: object, uid: UUID | None = None) -> Row:
@@ -60,7 +62,78 @@ def bulk(result: object, ids: tuple[UUID, ...], *, merge: bool = False) -> None:
         raise Refused
 
 
+async def _paths(api: Api) -> dict[str, UUID]:
+    rows = await api.request("GET", "tags")
+    members(rows)
+    by_path: dict[str, UUID] = {}
+    for row in rows:
+        path = row["value"]
+        if not isinstance(path, str) or not path or path in by_path:
+            raise Refused
+        by_path[path] = identity(row)
+    for row in rows:
+        parent, _, name = row["value"].rpartition("/")
+        if name != row["name"] or (parent and parent not in by_path):
+            raise Refused
+        if row.get("parentId") != (str(by_path[parent]) if parent else None):
+            raise Refused
+    return by_path
+
+
+async def _tag_revisions(
+    api: Api, assets: tuple[UUID, ...], tags: list[UUID], adding: bool
+) -> list[str]:
+    # Keep one response at a time when inspecting up to 1,000 owned assets.
+    revisions: list[str] = []
+    for aid in assets:
+        asset = await api.asset(aid)
+        current = members(asset.get("tags"))
+        if any((uid in current) == adding for uid in tags):
+            raise Refused
+        revisions.append(fingerprint(asset))
+    return revisions
+
+
+async def _tag_set(api: Api, i: Intent) -> Request:
+    paths = rules.tag_paths(i.value)
+    by_path = await _paths(api)
+    if i.action == "tag_paths":
+        return Request("PUT", "tags", {"tags": list(paths)}, by_path)
+    ids = [by_path[p] for p in paths]
+    adding = i.action == "tag_many"
+    assets = await _tag_revisions(api, i.ids, ids, adding)
+    return Request(
+        "PUT" if adding else "DELETE",
+        "tags/assets",
+        {"assetIds": list(map(str, i.ids)), "tagIds": list(map(str, ids))},
+        [by_path, assets],
+    )
+
+
+async def _verify_tag_set(api: Api, i: Intent, request: Request, result: object) -> Row:
+    paths = rules.tag_paths(i.value)
+    by_path = await _paths(api)
+    ids = [by_path[path] for path in paths]
+    if i.action == "tag_paths":
+        if not set(ids) <= members(result):
+            raise Refused
+        return {"tag_ids": list(map(str, ids))}
+    if (
+        request.body is None
+        or list(map(str, ids)) != request.body["tagIds"]
+        or type(record(result).get("count")) is not int
+    ):
+        raise Refused
+    for aid in i.ids:
+        current = members((await api.asset(aid)).get("tags"))
+        if any((uid in current) != (i.action == "tag_many") for uid in ids):
+            raise Refused
+    return {"updated": len(i.ids), "tags": len(ids)}
+
+
 async def tag_request(api: Api, i: Intent) -> Request:
+    if i.action in {"tag_paths", "tag_many", "untag_many"}:
+        return await _tag_set(api, i)
     if i.action == "create_tag":
         body: Row = {"name": rules.tag_name(i.value)}
         parent = None
@@ -73,10 +146,8 @@ async def tag_request(api: Api, i: Intent) -> Request:
     path = f"tags/{i.target}"
     tag = record(await api.request("GET", path), i.target)
     if i.action in {"tag", "untag"}:
-        assets = [await api.asset(uid) for uid in i.ids]
         adding = i.action == "tag"
-        if any((i.target in members(r.get("tags"))) == adding for r in assets):
-            raise Refused
+        assets = await _tag_revisions(api, i.ids, [i.target], adding)
         return Request(
             "PUT" if adding else "DELETE",
             path + "/assets",
@@ -99,6 +170,8 @@ async def tag_request(api: Api, i: Intent) -> Request:
 
 
 async def verify_tag(api: Api, i: Intent, request: Request, result: object) -> Row:
+    if i.action in {"tag_paths", "tag_many", "untag_many"}:
+        return await _verify_tag_set(api, i, request, result)
     if i.action in {"tag", "untag"}:
         bulk(result, i.ids)
         for uid in i.ids:
@@ -128,18 +201,109 @@ def private_person(raw: object, uid: UUID) -> Row:
     return person
 
 
+async def _face(api: Api, aid: UUID, source: UUID, exclude: UUID | None = None) -> UUID:
+    faces = await api.request("GET", "faces", params={"id": str(aid)})
+    members(faces)
+    found = []
+    for face in faces:
+        if face["person"] is None:
+            continue
+        person = record(face["person"])
+        uid = identity(person)
+        if uid == exclude:
+            raise Refused
+        if uid == source:
+            private_person(person, source)
+            found.append(identity(face))
+    if len(found) != 1:
+        raise Refused
+    return found[0]
+
+
+async def _statistics(api: Api, uid: UUID) -> int:
+    count = record(await api.request("GET", f"people/{uid}/statistics"))["assets"]
+    if type(count) is not int or count < 0:
+        raise Refused
+    return count
+
+
+async def _check_name(api: Api, target: UUID, proposed: str) -> None:
+    # Do not put a proposed name in a URL or request access to hidden people.
+    wanted = normalized(proposed)
+    seen: set[UUID] = set()
+    for page in range(1, 9):
+        response = record(
+            await api.request(
+                "GET", "people", params={"page": str(page), "size": "250", "withHidden": "false"}
+            )
+        )
+        rows = response["people"]
+        ids = members(rows)
+        more = response.get("hasNextPage", len(ids) == 250)
+        if seen & ids or len(ids) > 250 or type(more) is not bool or (more and not ids):
+            raise Refused
+        seen.update(ids)
+        for row in rows:
+            name = row["name"]
+            if name is not None and (
+                not isinstance(name, str)
+                or (identity(row) != target and normalized(name) == wanted)
+            ):
+                raise Refused
+        if not more:
+            return
+    raise Refused
+
+
 async def person_request(api: Api, i: Intent) -> Request:
     if i.action == "merge_people":
         people = [private_person(await api.request("GET", f"people/{uid}"), uid) for uid in i.ids]
-        return Request("POST", "people/merge", {"ids": list(map(str, i.ids))}, people)
+        sizes = [await _statistics(api, uid) for uid in i.ids]
+        return Request(
+            "POST", "people/merge", {"ids": list(map(str, i.ids))}, [people, sizes], tuple(sizes)
+        )
     if i.target is None:
         raise Refused
     path = f"people/{i.target}"
     person = private_person(await api.request("GET", path), i.target)
     body: Row
     match i.action:
+        case "person_face" | "reassign_face":
+            aid = i.ids[0]
+            asset = await api.asset(aid)
+            if (
+                asset["type"] != "IMAGE"
+                or asset["visibility"] != "timeline"
+                or person.get("isHidden") is not False
+            ):
+                raise Refused
+            if i.action == "person_face":
+                face = await _face(api, aid, i.target)
+                return Request(
+                    "PATCH",
+                    path,
+                    {"featureFaceAssetId": str(aid)},
+                    [person, asset, str(face)],
+                    face,
+                )
+            if i.related is None or i.related == i.target:
+                raise Refused
+            source = private_person(await api.request("GET", f"people/{i.related}"), i.related)
+            if source.get("isHidden") is not False:
+                raise Refused
+            face = await _face(api, aid, i.related, i.target)
+            return Request(
+                "PUT",
+                path + "/reassign",
+                {"data": [{"assetId": str(aid), "personId": str(i.related)}]},
+                [source, person, asset, str(face)],
+                face,
+            )
         case "rename_person":
-            body = {"name": rules.label(i.value) if i.value else None}
+            proposed = rules.label(i.value) if i.value else None
+            if proposed:
+                await _check_name(api, i.target, proposed)
+            body = {"name": proposed}
         case "favorite_person":
             body = {"isFavorite": rules.boolean(i.value)}
         case "hide_person":
@@ -158,9 +322,30 @@ async def verify_person(api: Api, i: Intent, request: Request, result: object) -
     if i.action == "merge_people":
         bulk(result, i.ids, merge=True)
         private_person(await api.request("GET", f"people/{i.ids[0]}"), i.ids[0])
-        return {"merge_acknowledged": len(i.ids)}
+        count = await _statistics(api, i.ids[0])
+        if not isinstance(request.check, tuple) or not max(request.check) <= count <= sum(
+            request.check
+        ):
+            raise Refused
+        return {"merge_acknowledged": len(i.ids), "survivor_assets": count}
     if i.target is None:
         raise Refused
+    if i.action in {"person_face", "reassign_face"}:
+        if i.action == "person_face":
+            private_person(result, i.target)
+        elif not isinstance(result, list) or len(result) != 1:
+            raise Refused
+        else:
+            private_person(result[0], i.target)
+        private_person(await api.request("GET", f"people/{i.target}"), i.target)
+        await api.asset(i.ids[0])
+        if await _face(api, i.ids[0], i.target, i.related) != request.check:
+            raise Refused
+        return {
+            "person_id": str(i.target),
+            "face_verified": True,
+            "thumbnail_selection_acknowledged": i.action == "person_face",
+        }
     private_person(result, i.target)
     person = private_person(await api.request("GET", request.path), i.target)
     body = request.body or {}

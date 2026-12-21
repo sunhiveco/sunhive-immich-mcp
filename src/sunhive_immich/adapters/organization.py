@@ -18,7 +18,14 @@ from pydantic import BaseModel, ConfigDict, Field
 from sunhive_immich.application.operations import Operations
 from sunhive_immich.application.organization import Organization
 from sunhive_immich.application.writes import Writer
-from sunhive_immich.domain.operations import APPROVAL_SECONDS, Plan, Refused, Result
+from sunhive_immich.domain.operations import (
+    APPROVAL_SECONDS,
+    MAX_METADATA_BATCH,
+    Plan,
+    Refused,
+    Result,
+    Step,
+)
 from sunhive_immich.domain.organization import Edit
 from sunhive_immich.domain.writes import Intent
 
@@ -27,7 +34,7 @@ class BatchEdit(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: str = Field(min_length=1, max_length=49)
     target: UUID
-    value: str = Field(default="", max_length=512)
+    value: str = Field(default="", max_length=2048)
 
 
 _console = threading.Lock()
@@ -147,6 +154,13 @@ def register_organization(
     register_operations(app, operations, organization=organization)
 
 
+def _remote_preview(step: Step, writer: Writer) -> dict[str, object]:
+    data = {"change": json.loads(step.change.arguments)}
+    if writer.report_previous and step.before.inverse:
+        data["previous"] = json.loads(step.before.inverse.arguments)
+    return data
+
+
 def register_operations(
     app: FastMCP,
     operations: Operations,
@@ -170,6 +184,8 @@ def register_operations(
             return {
                 "actions": remote.available(scopes),
                 "batch_actions": remote.batch_actions(scopes),
+                "batch_limit": remote.batch_limit,
+                "metadata_undo": remote.undo_enabled,
                 "approval": "terminal",
                 "automatic_retry": False,
             }
@@ -178,7 +194,9 @@ def register_operations(
 
             @app.tool(annotations=plan_only)
             async def operation_batch_preview(
-                edits: Annotated[list[BatchEdit], Field(min_length=2, max_length=25)],
+                edits: Annotated[
+                    list[BatchEdit], Field(min_length=2, max_length=MAX_METADATA_BATCH)
+                ],
             ) -> dict[str, object]:
                 """Preview ordered batch_actions on distinct assets. One terminal approval. Stops on failure without rollback."""
                 changes = remote.stage_batch(
@@ -189,10 +207,10 @@ def register_operations(
                     "plan_id": str(plan.id),
                     "expires_in_seconds": APPROVAL_SECONDS,
                     "changes": [
-                        {"number": n, "change": json.loads(c.arguments)}
-                        for n, c in enumerate(changes, 1)
+                        {"number": n, **_remote_preview(step, remote)}
+                        for n, step in enumerate(plan.steps, 1)
                     ],
-                    "reversible": False,
+                    "reversible": all(step.reversible for step in plan.steps),
                     "atomic": False,
                 }
 
@@ -211,20 +229,36 @@ def register_operations(
             return {
                 "plan_id": str(plan.id),
                 "expires_in_seconds": APPROVAL_SECONDS,
-                "change": json.loads(change.arguments),
-                "reversible": False,
+                **_remote_preview(plan.steps[0], writer),
+                "reversible": all(step.reversible for step in plan.steps),
             }
         if organization is None or target is not None:
             raise Refused
         change = organization.propose(Edit(action), asset_ids or [], value, related_id)
         return _preview(await operations.preview((change,)))
 
-    if organization is not None:
+    if organization is not None or (writer is not None and writer.undo_enabled):
 
         @app.tool(annotations=plan_only)
         async def operation_undo(plan_id: UUID) -> dict[str, object]:
-            """Preview the inverse of a verified generated batch for fresh review."""
-            return _preview(await operations.preview_undo(plan_id))
+            """Preview an eligible, verified operation's inverse for fresh review."""
+            plan = await operations.preview_undo(plan_id)
+            if writer is not None:
+                # Previous metadata is private. Show exact values on the operator terminal only.
+                return {
+                    "plan_id": str(plan.id),
+                    "undo_of": str(plan_id),
+                    "expires_in_seconds": APPROVAL_SECONDS,
+                    "changes": [
+                        {
+                            "target": str(s.change.target),
+                            "action": json.loads(s.change.arguments)["action"],
+                        }
+                        for s in plan.steps
+                    ],
+                    "atomic": False,
+                }
+            return _preview(plan)
 
     @app.tool(
         annotations=ToolAnnotations(

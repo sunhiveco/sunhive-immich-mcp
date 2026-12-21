@@ -40,6 +40,11 @@ class Asset:
     extension: str = ""
     live_photo: UUID | None = None
     library: UUID | None = None
+    state: str | None = None
+    uploaded: datetime | None = None
+    directory: str | None = None
+    width: int | None = None
+    height: int | None = None
 
 
 @dataclass(frozen=True)
@@ -52,6 +57,11 @@ class Scope:
 
     approved_assets: frozenset[UUID] | None = None
 
+    prefixes: tuple[str, ...] = ()
+    include_unfiled: bool = False
+    visibility: frozenset[str] = frozenset({"timeline"})
+    full_folders: bool = False
+
     def accepts_id(self, asset_id: UUID) -> bool:
         return asset_id not in self.excluded and (
             self.approved_assets is None or asset_id in self.approved_assets
@@ -62,11 +72,17 @@ class Scope:
             item.owner == self.owner
             and self.accepts_id(item.id)
             and item.kind in {"IMAGE", "VIDEO"}
-            and item.visibility == "timeline"
-            and not (item.archived or item.trashed or item.offline)
+            and item.visibility in {"timeline", "archive", "hidden"} & self.visibility
+            and item.archived == (item.visibility == "archive")
+            and not (item.trashed or item.offline)
         )
 
     def allows(self, item: Asset) -> bool:
+        if self.prefixes:
+            if item.albums and any(not a.name.startswith(self.prefixes) for a in item.albums):
+                return False
+            if not item.albums and not self.include_unfiled:
+                return False
         albums = {album.id for album in item.albums}
         return (
             (not self.allowed_albums or bool(self.allowed_albums & albums))
@@ -103,9 +119,21 @@ class Query:
     reference: UUID | None = None
     sort: str | None = None
     random: bool = False
+    visibility: str = "timeline"
+    date_field: str = "taken"
+    sort_field: str = "taken"
+    minimum_bytes: int | None = None
 
     def __post_init__(self) -> None:
-        if not 1 <= self.limit <= 25 or len(self.text) > 200:
+        if (
+            self.visibility not in {"timeline", "archive", "hidden", "all"}
+            or self.date_field not in {"taken", "upload"}
+            or self.sort_field not in {"taken", "size", "rating"}
+            or self.sort_field != "taken"
+            and not self.sort
+        ):
+            raise Unavailable
+        if not 1 <= self.limit <= (50 if self.random else 100) or len(self.text) > 200:
             raise Unavailable
         if sum((bool(self.text), self.reference is not None, self.random)) > 1:
             raise Unavailable

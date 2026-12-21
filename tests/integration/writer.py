@@ -37,11 +37,14 @@ async def verify_writer(path, secret, image_id, asset):
     policy = WriterSettings(
         owned_library=True,
         uploads=True,
+        private_metadata=True,
+        durable_staging=True,
         downloads=True,
         directory=workspace,
         renderer_image=image_id,
         actions={
             "favorite",
+            "metadata_undo",
             "album_create",
             "album_rename",
             "album_remove",
@@ -70,6 +73,26 @@ async def verify_writer(path, secret, image_id, asset):
                 assert (await session.call_tool("operation_execute", plan)).isError
                 return result.structuredContent["result"]
 
+            async def read(name, **kwargs):
+                reply = await session.call_tool(name, kwargs)
+                assert not reply.isError, name
+                return reply.structuredContent
+
+            assert (await read("library_server"))["version"] == "4.0.0"
+            assert (await read("library_counts", group_by="total"))["count"] > 0
+            assert (await read("library_counts", group_by="month"))["count"] > 0
+            await read("library_memories")
+            await read("library_duplicates")
+            await read("library_stacks")
+            await read("asset_metadata", asset_id=asset, include_ocr=True, include_metadata=True)
+            selected = await read("asset_lookup", asset_ids=[asset])
+            await read("asset_contact_sheet", sheet=selected["sheet"], columns=1, tile_px=140)
+            await read("asset_view", asset_ids=[asset], size="thumbnail")
+            await read("library_largest", limit=5)
+            print(
+                "Verified v4 report endpoints, sensitive fields, worker grid and thumbnails",
+                flush=True,
+            )
             await change("favorite", target=asset, value="true")
             await change("favorite", target=asset, value="false")
             row = await change(

@@ -7,6 +7,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, ValidationError
 
+from sunhive_immich.domain.operations import MAX_METADATA_BATCH
 from sunhive_immich.domain.photos import Unavailable
 
 ImageID = Annotated[str, Field(pattern=r"^sha256:[a-f0-9]{64}$")]
@@ -47,6 +48,27 @@ class Profile(BaseModel):
         return value
 
 
+class PrefixProfile(Profile):
+    """Explicit read-only alternative with mandatory positive album prefixes."""
+
+    prefixes: tuple[Annotated[str, Field(min_length=1, max_length=128)], ...] = Field(
+        min_length=1, max_length=32
+    )
+    include_unfiled: StrictBool = False
+    renderer_image: ImageID
+
+    @classmethod
+    def parse(cls, data: bytes) -> "PrefixProfile":
+        value = super().parse(data)
+        if (
+            not isinstance(value, cls)
+            or value.photos is not None
+            or any(p.strip() != p or not p.isprintable() or p == "*" for p in value.prefixes)
+        ):
+            raise Unavailable
+        return value
+
+
 class WriterSettings(BaseModel):
     """An explicit account-wide opt-in. Cannot be combined with the album pilot."""
 
@@ -54,6 +76,17 @@ class WriterSettings(BaseModel):
     owned_library: StrictBool
     renderer_image: ImageID
     actions: frozenset[str] = frozenset()
+    face_thumbnails: StrictBool = False
+    hidden_people: StrictBool = False
+    batch_limit: StrictInt = Field(default=25, ge=2, le=MAX_METADATA_BATCH)
+    private_metadata: StrictBool = False
+    archive_search: StrictBool = False
+    hidden_search: StrictBool = False
+    full_folders: StrictBool = False
+    durable_staging: StrictBool = False
+    import_hosts: frozenset[str] = frozenset()
+    link_receipts: Path | None = None
+    share_prefix: Annotated[str, Field(min_length=1, max_length=128)] | None = None
     uploads: StrictBool = False
     originals: StrictBool = False
     downloads: StrictBool = False
@@ -77,7 +110,18 @@ class WriterProfile(Profile):
         if (
             ("share_create" in policy.actions and "share_revoke" not in policy.actions)
             or not policy.owned_library
-            or (policy.originals and not policy.uploads)
+            or (
+                (policy.originals or policy.durable_staging or policy.import_hosts)
+                and not policy.uploads
+            )
+            or (policy.link_receipts is not None and not policy.link_receipts.is_absolute())
+            or (
+                policy.share_prefix is not None
+                and (
+                    policy.share_prefix != policy.share_prefix.strip()
+                    or not policy.share_prefix.isprintable()
+                )
+            )
             or not (policy.actions or policy.uploads or policy.downloads)
             or ((policy.uploads or policy.downloads) != (policy.directory is not None))
             or (policy.directory is not None and not policy.directory.is_absolute())

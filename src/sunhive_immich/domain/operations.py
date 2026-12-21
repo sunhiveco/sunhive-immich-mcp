@@ -5,6 +5,7 @@ from enum import StrEnum
 from uuid import UUID
 
 APPROVAL_SECONDS = 120
+MAX_METADATA_BATCH = 200
 
 
 class Action(StrEnum):
@@ -50,7 +51,7 @@ class Change:
             or not isinstance(self.target, UUID)
             or not self.target.int
             or type(self.arguments) is not bytes
-            or not 0 < len(self.arguments) <= 8192
+            or not 0 < len(self.arguments) <= (45000 if self.action == Action.REMOTE else 8192)
         ):
             raise Refused
 

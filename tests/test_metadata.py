@@ -36,7 +36,10 @@ class Fixture:
             for uid in (A, B)
         }
         self.person = dict(id=str(PERSON), name="Demo", sharedBy=[], sharedWith=[], otherPeople=[])
-        self.tag = dict(id=str(TAG), name="Demo")
+        self.tag = dict(id=str(TAG), name="Demo", value="Demo")
+        self.person["isHidden"] = False
+        self.people = [[self.person]]
+        self.faces = [{"id": str(uuid4()), "person": self.person}]
         self.all_tags = [self.tag]
         self.albums = []
         self.days = 7
@@ -48,11 +51,26 @@ class Fixture:
         path = req.url.path.removeprefix("/api/")
         uid = path.split("/")[-1]
         if req.method == "GET":
+            if path == "people":
+                assert req.url.params["withHidden"] == "false"
+                assert "name" not in req.url.params
+                page = int(req.url.params["page"])
+                return httpx.Response(
+                    200,
+                    json={
+                        "people": self.people[page - 1],
+                        "hasNextPage": page < len(self.people),
+                    },
+                )
             if path == "albums":
                 assert req.url.params["assetId"] in self.assets
                 return httpx.Response(200, json=self.albums)
             if path.startswith("assets/"):
                 return httpx.Response(200, json=self.assets[uid])
+            if path.endswith("/statistics"):
+                return httpx.Response(200, json={"assets": 1})
+            if path == "faces":
+                return httpx.Response(200, json=self.faces)
             result = {
                 "tags": self.all_tags,
                 f"people/{B}": {**self.person, "id": str(B)},
@@ -67,6 +85,17 @@ class Fixture:
             return httpx.Response(200, json=result)
         body = json.loads(req.content) if req.content else None
         self.writes.append((req.method, path, body))
+        if path == "tags" and req.method == "PUT":
+            row = dict(id=str(uuid4()), name="Trip", value="Demo/Trip", parentId=str(TAG))
+            self.all_tags.append(row)
+            return httpx.Response(200, json=[row])
+        if path == "tags/assets":
+            for aid in body["assetIds"]:
+                self.assets[aid]["tags"] = self.all_tags if req.method == "PUT" else []
+            return httpx.Response(200, json={"count": len(body["assetIds"])})
+        if path == f"people/{PERSON}/reassign":
+            self.faces[0]["person"] = self.person
+            return httpx.Response(200, json=[self.person])
         if path in {"tags", f"tags/{TAG}"}:
             if req.method == "DELETE":
                 self.all_tags.clear()
@@ -75,6 +104,10 @@ class Fixture:
             return httpx.Response(200, json=self.tag)
         if path == "people/merge":
             return httpx.Response(200, json=[{"id": str(B), "success": True}])
+        if path == "assets" and req.method == "PATCH":
+            assert body["ids"] == [str(A)]
+            self.assets[str(A)]["exifInfo"]["timeZone"] = body["timeZone"]
+            return httpx.Response(204)
         if path == f"assets/{A}":
             if not self.no_effect:
                 row = self.assets[uid]
@@ -95,7 +128,7 @@ class Fixture:
         if path == "stacks":
             return httpx.Response(201, json={"id": str(STACK)})
         if path == f"tags/{TAG}/assets":
-            self.assets[str(A)]["tags"] = [self.tag]
+            self.assets[str(A)]["tags"] = [self.tag] if req.method == "PUT" else []
             return httpx.Response(200, json=[{"id": str(A), "success": not self.reject}])
         if path == f"people/{PERSON}":
             self.person.update(body)
@@ -220,3 +253,196 @@ def test_reject_deleting_tag_with_children():
     with pytest.raises(Refused):
         asyncio.run(fixture.execute(Intent("delete_tag", TAG)))
     assert fixture.writes == []
+
+
+def test_hierarchical_assignment_and_verified_removal():
+    async def run():
+        fixture = Fixture()
+        await fixture.execute(Intent("tag_paths", value='["Demo/Trip"]'))
+        assert len(fixture.all_tags) == 2
+        for action in ("tag_many", "untag_many"):
+            await fixture.execute(Intent(action, ids=(A, B), value='["Demo","Demo/Trip"]'))
+            for row in fixture.assets.values():
+                assert len(row["tags"]) == (2 if action == "tag_many" else 0)
+        for action in ("tag", "untag"):
+            await fixture.execute(Intent(action, TAG, (A,)))
+        assert not fixture.assets[str(A)]["tags"]
+
+    asyncio.run(run())
+
+
+def test_representative_and_reassign_verify_exact_face():
+    async def run():
+        fixture = Fixture()
+        await fixture.execute(Intent("person_face", PERSON, (A,)))
+        assert fixture.writes[-1][-1] == {"featureFaceAssetId": str(A)}
+        fixture.faces[0]["person"] = {**fixture.person, "id": str(B)}
+        await fixture.execute(Intent("reassign_face", PERSON, (A,), related=B))
+        assert fixture.writes[-1][-1] == {"data": [{"personId": str(B), "assetId": str(A)}]}
+        fixture.faces.append({"person": fixture.person, "id": str(uuid4())})
+        with pytest.raises(Refused):
+            await fixture.execute(Intent("person_face", PERSON, (A,)))
+        assert len(fixture.writes) == 2
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "action,value",
+    [
+        ("update_metadata", '{"caption":"a","caption":"b"}'),
+        ("update_metadata", '{"archive":"","unarchive":""}'),
+        ("update_metadata", '{"isFavorite":true}'),
+        ("update_metadata", '{"trash":""}'),
+        ("timezone", "../UTC"),
+    ],
+)
+def test_invalid_fields_fail_before_dispatch(action, value):
+    fixture = Fixture()
+    with pytest.raises(Refused):
+        asyncio.run(fixture.execute(Intent(action, A, value=value)))
+    assert not fixture.writes
+
+
+def test_validated_timezone_and_all_job_types():
+    async def run():
+        fixture = Fixture()
+        await fixture.execute(Intent("timezone", A, value="UTC"))
+        assert fixture.writes[-1] == ("PATCH", "assets", {"ids": [str(A)], "timeZone": "UTC"})
+        for name in (
+            "regenerate-thumbnail",
+            "refresh-faces",
+            "refresh-metadata",
+            "transcode-video",
+        ):
+            if name == "transcode-video":
+                with pytest.raises(Refused):
+                    await fixture.execute(Intent("reprocess", ids=(A,), value=name))
+                fixture.assets[str(A)]["type"] = "VIDEO"
+            result = await fixture.execute(Intent("reprocess", ids=(A,), value=name))
+            assert result["queued"] == 1 and fixture.writes[-1][-1]["name"] == name
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("stale", [True, False])
+def test_reviewed_compound_undo_requires_unchanged_asset(stale):
+    from sunhive_immich.application.operations import Operations
+    from sunhive_immich.application.writes import Writer
+    from sunhive_immich.domain.operations import Actor, Outcome
+
+    class Reviewer:
+        count = 0
+
+        async def confirm(self, plan):
+            self.count += 1
+            return True
+
+    async def run():
+        fixture = Fixture()
+        actor = Actor(OWNER, uuid4())
+        reviewer = Reviewer()
+        actions = frozenset({"update_metadata", "metadata_undo", "favorite", "rating", "caption"})
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(fixture.handle), base_url="https://demo.invalid/api/"
+        ) as client:
+
+            async def current():
+                return Access(
+                    OWNER,
+                    False,
+                    frozenset(),
+                    frozenset(),
+                    (TAG, Metadata.grants["update_metadata"], "1"),
+                )
+
+            api = Api(client, OWNER, current, await current())
+            writer = Writer(actor, (Metadata(api),), actions, api.require)
+            ops = Operations(actor, writer, reviewer)
+            with pytest.raises(Refused):
+                writer.stage(Intent("update_metadata", A, value='{"archive":""}'))
+            change = writer.stage(
+                Intent(
+                    "update_metadata",
+                    A,
+                    value='{"favorite":"true","caption":"new","rating":"clear"}',
+                )
+            )
+            plan = await ops.preview((change,))
+            assert plan.steps[0].reversible
+            assert (await ops.execute(plan.id)).outcome == Outcome.COMPLETE
+            assert fixture.writes[-1][-1] == {
+                "isFavorite": True,
+                "description": "new",
+                "rating": None,
+            }
+            if stale:
+                fixture.assets[str(A)]["exifInfo"]["description"] = "someone else"
+                with pytest.raises(Refused):
+                    await ops.preview_undo(plan.id)
+                assert reviewer.count == 1
+            else:
+                inverse = await ops.preview_undo(plan.id)
+                assert (await ops.execute(inverse.id)).outcome == Outcome.COMPLETE
+                assert fixture.writes[-1][-1] == {
+                    "isFavorite": False,
+                    "description": "Demo",
+                    "rating": 4,
+                }
+                assert reviewer.count == 2
+            with pytest.raises(Refused):
+                await ops.preview_undo(plan.id)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "action,limit",
+    [
+        ("tag", 1000),
+        ("untag", 1000),
+        ("tag_many", 1000),
+        ("untag_many", 1000),
+        ("reprocess", 500),
+        ("trash", 25),
+        ("restore", 25),
+        ("stack", 25),
+        ("merge_people", 25),
+    ],
+)
+def test_action_specific_limits_cover_intent_and_inspection(action, limit):
+    from sunhive_immich.domain.metadata import arguments
+
+    ids = tuple(uuid4() for _ in range(limit))
+    target = TAG if action in {"tag", "untag"} else None
+    value = (
+        '["Demo"]' if action.endswith("_many") else "refresh-faces" if action == "reprocess" else ""
+    )
+    intent = Intent(action, target, ids, value)
+    assert intent.change(OWNER).target == (target or OWNER)
+    arguments(action, target=target is not None, count=limit, related=False, value=value)
+    with pytest.raises(Refused):
+        Intent(action, target, (*ids, uuid4()), value)
+    with pytest.raises(Refused):
+        arguments(action, target=target is not None, count=limit + 1, related=False, value=value)
+    with pytest.raises(Refused):
+        Intent(action, target, (ids[0], ids[0]), value)
+
+
+def test_rename_detects_normalized_collision_on_later_page():
+    fixture = Fixture()
+    fixture.people.append([{**fixture.person, "id": str(B), "name": "  ＡLEX  "}])
+    with pytest.raises(Refused):
+        asyncio.run(fixture.execute(Intent("rename_person", PERSON, value="Alex")))
+    assert not fixture.writes
+
+
+def test_rename_refuses_repeated_page_but_allows_current_person():
+    fixture = Fixture()
+    fixture.people.append([fixture.person])
+    with pytest.raises(Refused):
+        asyncio.run(fixture.execute(Intent("rename_person", PERSON, value="Alex")))
+    assert not fixture.writes
+    fixture.people = [[fixture.person]]
+    asyncio.run(fixture.execute(Intent("rename_person", PERSON, value="DEMO")))
+    assert len(fixture.writes) == 1

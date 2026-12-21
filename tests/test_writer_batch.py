@@ -117,3 +117,16 @@ def test_batch_gate_and_invalid_actions():
         assert not provider.calls and not provider.reviews
 
     asyncio.run(run())
+
+
+def test_large_batch_is_bounded_by_local_configuration():
+    actor = Actor(uuid4(), uuid4())
+    provider = Provider()
+    args = (actor, (provider,), frozenset({"metadata_batch", "rating"}), provider.require)
+    writer = Writer(*args, batch_limit=200)
+    edits = tuple(Intent("rating", uuid4(), value="2") for _ in range(200))
+    with pytest.raises(Refused):
+        writer.stage_batch((*edits, Intent("rating", uuid4(), value="3")))
+    assert len(writer.stage_batch(edits)) == 200
+    with pytest.raises(Refused):
+        Writer(*args, batch_limit=201)
