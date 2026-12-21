@@ -93,6 +93,10 @@ jobs:
           echo "TEST_ML=1" >> "$GITHUB_ENV"
       - name: Start and verify Immich v4 and PostgreSQL 19
         run: |
+          for delay in 2 8 20; do
+            docker compose pull --policy missing && break
+            sleep "$delay"
+          done
           docker compose up -d --wait --wait-timeout 360
           docker compose exec -T database psql -U postgres -d immich -Atc 'show server_version_num' | grep -E '^19[0-9]{4}$'
           uv run --frozen python tests/integration/smoke.py

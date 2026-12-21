@@ -151,8 +151,9 @@ class Operations:
                         break
                     completed += 1
                     outcome = Outcome.DENIED
-                    if current.inverse is not None:
-                        rollback.append(Step(current.inverse, after))
+                    # Keep the approved instance. The fresh check established value equality.
+                    if step.before.inverse is not None:
+                        rollback.append(Step(step.before.inverse, after))
                     if generation != self._generation:
                         break
                 else:
