@@ -203,10 +203,10 @@ async def remote_server(config: Path) -> None:
                 )
                 app = server(browse)
             app.settings.json_response = True
-            app.settings.stateless_http = False
             app.settings.max_request_body_size = 65_536
-            app.settings.session_idle_timeout = 300
-            app.settings.max_sessions = 8
+            if not app.settings.stateless_http:
+                app.settings.session_idle_timeout = 300
+                app.settings.max_sessions = 8
             app.settings.transport_security = TransportSecuritySettings(
                 allowed_hosts=[urlsplit(resource.resource).netloc],
                 allowed_origins=list(resource.allowed_origins),
@@ -386,6 +386,7 @@ async def writer_server(
         extensions=bind,
         writer_check=verify,
         writer_tools=allowed if edit_only else None,
+        principal_bound=edit_only,
     )
 
 
