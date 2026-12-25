@@ -18,7 +18,7 @@ The unit of isolation is a single MCP session over stdio or authenticated loopba
 | adapters/archive.py | Local directory admission | SQLite repository and domain |
 | adapters/database/sqlite/ | SQL, schema migrations, transactions, sidecar checks and exception translation | Its own private schema and domain |
 | adapters/http_server.py | Loopback listener and authentication | None |
-| adapters/remote_http.py | Protected-resource metadata and authenticated request boundary for a future remote profile. A trusted verifier and per-principal dispatcher are injected. | None |
+| adapters/remote_http.py | Protected-resource metadata, token verification and per-principal dispatch for the opt-in remote profile | None |
 | adapters/restricted.py | TLS trust, destination and method restrictions, key injection | Domain |
 | adapters/profile.py | Strict local policy and approved asset IDs | Domain |
 | adapters/credentials.py | Private key file validation, disconnected from demo | Domain |
@@ -43,7 +43,7 @@ The remote edit profile uses stateless HTTP. Its authenticated dispatcher gives 
 
 The [editing and version specification](TECHNICAL_SPEC.md) assigns policy, approval, draft state, rendering and future persistence to these layers. Only bootstrap selects concrete providers.
 
-The remote request boundary and client handoff application are opt-in building blocks. Existing entry points retain their current profiles. Complete remote identity linking, client attachment wiring, durable lineage and deployment configuration before exposing remote publication.
+The opt-in remote profile requires an explicit linked identity, verified connector attachment origin and private local lineage directory. The [remote edit guide](REMOTE_EDIT.md) describes operator review and configuration. The [recovery guide](RECOVERY.md) covers interrupted writes and persisted receipts.
 
 ## Workbench contracts
 

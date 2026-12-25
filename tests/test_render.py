@@ -7,9 +7,9 @@ from sunhive_immich.adapters.render import ContainerRenderer, Renderer, dimensio
 from sunhive_immich.domain.photos import Unavailable
 
 
-def encode(image, **kwargs):
+def encode(image, format="PNG", **kwargs):
     stream = io.BytesIO()
-    image.save(stream, "PNG", **kwargs)
+    image.save(stream, format, **kwargs)
     return stream.getvalue()
 
 
@@ -47,6 +47,7 @@ def test_sheet_limits_and_resize():
     [
         b"\xff\x0a\x00",
         b"invalid",
+        encode(Image.new("RGB", (8, 8)), "TIFF"),
         encode(Image.new("RGB", (513, 1))),
         encode(Image.new("I;16", (8, 8))),
         encode(Image.new("RGB", (8, 8)), icc_profile=b"invalid icc"),

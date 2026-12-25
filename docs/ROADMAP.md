@@ -34,7 +34,7 @@ M0–M25 below retain the long-term scope. This table records the first-release 
 | 1. Connect and browse | Passed. The real connector authenticated the non-admin account and delivered its selected preview. The edit profile now retains bounded selections across independent requests from the same OAuth account and client. | Verify revocation and client setup on each supported configuration. |
 | 2. Prove automatic edit return | Passed. The host returned the exact native PNG through the file parameter, and SunHive staged it and displayed both previews. | Check file-service origin and supported file behavior when qualifying more client configurations. |
 | 3. Approve, save and link | Passed. Terminal review authorized one distinct asset. Saved bytes and capture time were verified. SunHive resolved the original link after restart and retrieved both images inline. | Keep stale, duplicate and uncertain-write coverage. Native Immich stacking for this remote flow remains optional follow-up. |
-| 4. Verify and release | End-to-end client acceptance recorded for the pilot. | Run the focused Blacksmith check at the integrated revision. Update release setup instructions and obtain separate release approval. |
+| 4. Verify and release | The pilot and its merged changes passed the focused Blacksmith batch. | Qualify the packaged `v0.1.0` preview, record the client and security evidence, and obtain separate publication approval. |
 
 ### Validation and integration
 
@@ -45,6 +45,8 @@ M0–M25 below retain the long-term scope. This table records the first-release 
 ### Follow-up scope
 
 Keep the existing stdio, writer, search, Pillow and Immich tools. Defer Claude client validation, broader native Immich editing, expanded conventional processing, new imaging dependencies, advanced curation, panorama, HDR, focus stacking, photo books, scheduling and general-purpose background processing. The standalone full-screen app and dedicated app hosting are dropped from the product plan. Preserve the prior experiment only as historical evidence.
+
+The public preview qualifies one Immich version and one documented ChatGPT setup. Use the [compatibility matrix](COMPATIBILITY.md) and [release checklist](RELEASE_CHECKLIST.md) for the preview's support boundary and release evidence. M19 and M20 retain the broader stable-release goals.
 
 ## M0 — Specification and scope
 

@@ -1,8 +1,10 @@
-"""Measure the installed Docker entry point over an actual MCP stdio connection."""
+"""Measure installed entry points over an actual MCP stdio connection."""
 
 import asyncio
 import base64
 import io
+from argparse import ArgumentParser
+from pathlib import Path
 from statistics import median
 from time import perf_counter
 
@@ -25,9 +27,8 @@ FLAGS = [
 ]
 
 
-async def main():
+async def main(params: StdioServerParameters):
     started = perf_counter()
-    params = StdioServerParameters(command="docker", args=FLAGS)
     async with (
         asyncio.timeout(100),
         stdio_client(params) as streams,
@@ -68,4 +69,12 @@ async def main():
 
 if __name__ == "__main__":
     require_blacksmith()
-    asyncio.run(main())
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--wheel-cli", type=Path)
+    args = parser.parse_args()
+    params = (
+        StdioServerParameters(command=str(args.wheel_cli.resolve()))
+        if args.wheel_cli is not None
+        else StdioServerParameters(command="docker", args=FLAGS)
+    )
+    asyncio.run(main(params))

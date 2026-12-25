@@ -1,6 +1,7 @@
 """Immich v4 transfer wire format. Never modify or associate an existing duplicate."""
 
 from base64 import b64encode
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from hashlib import sha1
 from uuid import UUID
@@ -45,8 +46,11 @@ def _capture_time(row: dict[str, object]) -> datetime:
 
 
 class V4Transfers:
-    def __init__(self, api: Api):
+    def __init__(
+        self, api: Api, *, authorize_mutation: Callable[[], Awaitable[None]] | None = None
+    ):
         self._api = api
+        self._authorize_mutation = authorize_mutation
 
     async def check_read(self, owner: UUID) -> None:
         if self._api.owner != owner:
@@ -178,6 +182,8 @@ class V4Transfers:
                     source_revision is not None and snapshot.get("checksum") != source_revision
                 ):
                     raise Unavailable
+            if self._authorize_mutation is not None:
+                await self._authorize_mutation()
             row = await self._api.request(
                 "POST",
                 "assets",
@@ -205,6 +211,8 @@ class V4Transfers:
             raise Unavailable
         if album and not existing:
             await self.check_upload(self._api.owner, album)
+            if self._authorize_mutation is not None:
+                await self._authorize_mutation()
             result = await self._api.request(
                 "PUT", f"albums/{album}/assets", body={"ids": [str(target)]}
             )

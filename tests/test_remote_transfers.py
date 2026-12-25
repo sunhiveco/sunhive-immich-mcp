@@ -5,6 +5,7 @@ import json
 from base64 import b64encode
 from datetime import datetime
 from hashlib import sha1
+from shutil import copytree
 from types import SimpleNamespace
 from uuid import uuid4
 from zipfile import ZipFile
@@ -264,7 +265,61 @@ def test_unverified_client_save_reservation_blocks_repeat(tmp_path):
     assert session.api.posts == 1 and session.api.adds == 0
 
 
-def test_client_save_rechecks_revision_after_duplicate_lookup(tmp_path):
+@pytest.mark.parametrize("interrupt", [False, True], ids=["verified", "interrupted"])
+def test_client_publication_recovers_receipts_and_reservations_from_backup(tmp_path, interrupt):
+    private = tmp_path / "private"
+    private.mkdir(mode=0o700)
+    session = Session(private)
+
+    class ExitBeforeReceipt(VersionLineage):
+        def finish(self, publication, copy):
+            # The adapter has verified the committed upload before reaching this boundary.
+            assert copy.asset == ASSET and copy.source == SOURCE and not copy.duplicate
+            assert copy.sha256 == publication.output_sha256 == digest(JPEG)
+            raise asyncio.CancelledError
+
+    session.service.lineage = (ExitBeforeReceipt if interrupt else VersionLineage)(
+        private, OWNER, "fixture.example"
+    )
+
+    async def original_draft():
+        return _client_draft(session)
+
+    if interrupt:
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(session.service.publish_client("page", 1, original_draft))
+    else:
+        assert asyncio.run(session.service.publish_client("page", 1, original_draft)).status == (
+            "created"
+        )
+
+    # Keep the disposable provider state and rebuild SunHive from a stopped store copy.
+    restored = tmp_path / "restored"
+    copytree(private, restored)
+    restarted = Session(restored)
+    restarted.service.remote = V4Transfers(session.api)
+    restarted.service.lineage = VersionLineage(restored, OWNER, "fixture.example")
+
+    async def restored_draft():
+        return _client_draft(restarted)
+
+    if interrupt:
+        with pytest.raises(Unavailable):
+            asyncio.run(restarted.service.lookup_client_version(ASSET))
+    else:
+        receipt = asyncio.run(restarted.service.lookup_client_version(ASSET))
+        assert receipt.derived == ASSET
+        assert receipt.publication.source == SOURCE
+        assert receipt.publication.captured_at == datetime.fromisoformat(SOURCE_CAPTURE)
+        assert receipt.publication.output_sha256 == digest(JPEG)
+
+    repeated = asyncio.run(restarted.service.publish_client("page", 1, restored_draft))
+    assert repeated.status == "uncertain" and repeated.copy is None
+    assert session.api.posts == session.api.adds == 1
+
+
+@pytest.mark.parametrize("change", ["source", "authorization"])
+def test_client_save_rechecks_after_duplicate_lookup(tmp_path, change):
     class SourceChanged(Api):
         changed = False
 
@@ -276,13 +331,18 @@ def test_client_save_rechecks_revision_after_duplicate_lookup(tmp_path):
 
         async def asset(self, uid):
             row = await super().asset(uid)
-            if self.changed and uid == SOURCE:
+            if change == "source" and self.changed and uid == SOURCE:
                 row["checksum"] = b64encode(bytes(20)).decode()
             return row
 
     session = Session(tmp_path)
     api = SourceChanged()
-    session.service.remote = V4Transfers(api)
+
+    async def authorize():
+        if change == "authorization" and api.changed:
+            raise Unavailable
+
+    session.service.remote = V4Transfers(api, authorize_mutation=authorize)
     session.service.lineage = VersionLineage(tmp_path, OWNER, "fixture.example")
 
     async def load_draft():
@@ -290,6 +350,10 @@ def test_client_save_rechecks_revision_after_duplicate_lookup(tmp_path):
 
     result = asyncio.run(session.service.publish_client("page", 1, load_draft))
     assert result.status == "uncertain" and api.posts == 0
+    api.changed = False
+    session.service.remote = V4Transfers(api)
+    assert asyncio.run(session.service.publish_client("page", 1, load_draft)).status == "uncertain"
+    assert api.posts == api.adds == 0
 
 
 def test_private_exports_and_reviewed_cleanup(tmp_path):

@@ -63,7 +63,7 @@ jobs:
           grep -q sheet "$RUNNER_TEMP/result.json"
   smoke:
     name: Disposable smoke ${{ matrix.mode }}
-    if: startsWith(github.ref, 'refs/heads/checks/workbench/inline-edit-') || startsWith(github.ref, 'refs/heads/checks/workbench/writer-') || github.event_name == 'release' || inputs.focus == 'offline' || inputs.focus == 'ml'
+    if: startsWith(github.ref, 'refs/heads/checks/workbench/preview-') || startsWith(github.ref, 'refs/heads/checks/workbench/inline-edit-') || startsWith(github.ref, 'refs/heads/checks/workbench/writer-') || github.event_name == 'release' || inputs.focus == 'offline' || inputs.focus == 'ml'
     strategy:
       fail-fast: false
       matrix:
@@ -91,6 +91,12 @@ jobs:
         run: |
           echo "COMPOSE_FILE=tests/integration/compose.yml:tests/integration/ml.yml" >> "$GITHUB_ENV"
           echo "TEST_ML=1" >> "$GITHUB_ENV"
+      - name: Install the candidate wheel for the Immich round trip
+        if: startsWith(github.ref, 'refs/heads/checks/workbench/preview-')
+        run: |
+          wheel_dir="$RUNNER_TEMP/sunhive-immich-wheel"
+          uv build --wheel --no-sources --out-dir "$wheel_dir"
+          uv pip install --reinstall --no-deps --python .venv/bin/python "$wheel_dir"/*.whl
       - name: Fetch missing public fixture images one at a time
         run: |
           docker compose config --images > "$RUNNER_TEMP/fixture-images"
@@ -106,7 +112,7 @@ jobs:
         run: |
           docker compose up -d --pull never --wait --wait-timeout 360
           docker compose exec -T database psql -U postgres -d immich -Atc 'show server_version_num' | grep -E '^19[0-9]{4}$'
-          uv run --frozen python tests/integration/smoke.py
+          .venv/bin/python tests/integration/smoke.py
       - name: Show service health on failure
         if: failure() && env.FIXTURE_PASSWORD != ''
         run: docker compose ps -a

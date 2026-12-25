@@ -35,7 +35,13 @@ from sunhive_immich.adapters.organization import (
 )
 from sunhive_immich.adapters.organization_store import GeneratedStore
 from sunhive_immich.adapters.profile import PrefixProfile, Profile, WriterProfile
-from sunhive_immich.adapters.remote_http import Introspection, ProtectedResource, linked_browse_app
+from sunhive_immich.adapters.remote_http import (
+    Introspection,
+    ProtectedResource,
+    VerificationUnavailable,
+    linked_browse_app,
+    recheck_request_access,
+)
 from sunhive_immich.adapters.remote_profile import RemoteSettings
 from sunhive_immich.adapters.render import ContainerRenderer, Renderer
 from sunhive_immich.adapters.report_tools import register_reports
@@ -181,11 +187,24 @@ async def remote_server(config: Path) -> None:
         )
         apps: dict[tuple[str, str], ASGIApp] = {}
         required_scopes: dict[tuple[str, str], frozenset[str]] = {}
+
+        async def authorize_remote_request() -> None:
+            try:
+                await recheck_request_access()
+            except VerificationUnavailable:
+                raise Unavailable from None
+
         for principal, profile in zip(settings.principals, profiles, strict=True):
             client = await stack.enter_async_context(profile_client(profile, photos=True))
             key = (principal.subject, principal.client_id)
             if isinstance(profile, WriterProfile):
-                app = await writer_server(client, profile, TerminalReviewer(), edit_only=True)
+                app = await writer_server(
+                    client,
+                    profile,
+                    TerminalReviewer(),
+                    edit_only=True,
+                    authorize_request=authorize_remote_request,
+                )
                 required_scopes[key] = edit_scopes
             else:
                 policy = profile.photos
@@ -237,6 +256,7 @@ async def writer_server(
     *,
     attachment: Callable[[Actor, str, str], Awaitable[bytes]] | None = None,
     edit_only: bool = False,
+    authorize_request: Callable[[], Awaitable[None]] | None = None,
 ) -> FastMCP:
     """Explicit account-wide profile with an out-of-band reviewer."""
     policy = profile.writer
@@ -268,7 +288,7 @@ async def writer_server(
         report_previous=policy.private_metadata,
     )
     operations = Operations(actor, writer, reviewer)
-    transfers = V4Transfers(api)
+    transfers = V4Transfers(api, authorize_mutation=authorize_request)
     exports = PrivateExports(policy.directory) if policy.directory is not None else None
     can_upload = (
         policy.uploads
@@ -309,6 +329,8 @@ async def writer_server(
     )
 
     async def verify() -> None:
+        if authorize_request is not None:
+            await authorize_request()
         await api.require(PILOT)
 
     async def client_source(owner: Actor, source: UUID) -> ClientEditSource:
@@ -316,6 +338,8 @@ async def writer_server(
             raise Unavailable
         revision = await transfers.check_download(actor.owner, source)
         captured_at = await transfers.capture_time(actor.owner, source)
+        if authorize_request is not None:
+            await authorize_request()
         return ClientEditSource(source, revision, captured_at)
 
     def bind(

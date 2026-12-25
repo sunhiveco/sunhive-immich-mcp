@@ -4,6 +4,7 @@ import asyncio
 import json
 import re
 from collections.abc import Awaitable, Callable, Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass
 from time import time
 from urllib.parse import quote_plus, urlsplit
@@ -37,6 +38,17 @@ class VerificationUnavailable(Exception):
 
 VerifyAccess = Callable[[str], Awaitable[VerifiedAccess | None]]
 DispatchAccess = Callable[[VerifiedAccess, Scope, Receive, Send], Awaitable[None]]
+_request_access: ContextVar[Callable[[], Awaitable[None]] | None] = ContextVar(
+    "remote_request_access", default=None
+)
+
+
+async def recheck_request_access() -> None:
+    """Require the same grant inside a long-running request, without handing out its bearer."""
+    recheck = _request_access.get()
+    if recheck is None:
+        raise VerificationUnavailable
+    await recheck()
 
 
 def _https_parts(value: str) -> tuple[str, str]:
@@ -246,9 +258,12 @@ def protected_resource_app(
             await respond(401, challenge + ', error="invalid_token"')
             return
 
-        try:
+        async def verify_bearer() -> VerifiedAccess | None:
             async with asyncio.timeout(_VERIFY_TIMEOUT):
-                access = await verify(match[1])
+                return await verify(match[1])
+
+        try:
+            access = await verify_bearer()
         except (TimeoutError, VerificationUnavailable):
             await respond(503)
             return
@@ -268,7 +283,25 @@ def protected_resource_app(
         clean["headers"] = [
             (name, value) for name, value in scope["headers"] if name.lower() != b"authorization"
         ]
-        await dispatch(access, clean, receive, send)
+
+        request_active = True
+
+        async def recheck() -> None:
+            if not request_active:
+                raise VerificationUnavailable
+            try:
+                current = await verify_bearer()
+            except TimeoutError:
+                raise VerificationUnavailable from None
+            if not request_active or current != access:
+                raise VerificationUnavailable
+
+        token = _request_access.set(recheck)
+        try:
+            await dispatch(access, clean, receive, send)
+        finally:
+            request_active = False
+            _request_access.reset(token)
 
     return app
 
