@@ -172,6 +172,7 @@ def server(
     extensions: Extensions | None = None,
     writer_check: Callable[[], Awaitable[None]] | None = None,
     writer_tools: frozenset[str] | None = None,
+    principal_bound: bool = False,
 ) -> FastMCP:
     live = browse.scope.approved_assets is not None or bool(browse.scope.prefixes)
     if extensions is not None and (live or processor is None or registry is not None):
@@ -179,6 +180,8 @@ def server(
     if (writer_check is not None and extensions is None) or (
         writer_tools is not None and (writer_check is None or not writer_tools)
     ):
+        raise Unavailable
+    if principal_bound and writer_tools is None:
         raise Unavailable
     read = READ.model_copy(update={"openWorldHint": live or writer_check is not None})
     limit = asyncio.Semaphore(2)
@@ -204,6 +207,7 @@ def server(
             return dynamic.explain()
     elif writer_check is not None:
         app = WriterMCP(writer_check, writer_tools)
+        app.settings.stateless_http = principal_bound
     else:
         app = RedactedMCP(
             "SunHive Immich MCP (pilot)" if live else "SunHive Immich MCP (synthetic)",
@@ -211,6 +215,10 @@ def server(
         )
 
     def current() -> Browse:
+        # The remote dispatcher creates a separate app for each OAuth subject/client pair.
+        # Its bounded selections must survive hosts that open a new connection for each call.
+        if principal_bound:
+            return browse
         session = app.get_context().session
         if session not in sessions:
             sessions[session] = Browse(browse.library, browse.renderer, browse.scope)
