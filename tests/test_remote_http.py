@@ -11,6 +11,9 @@ from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
 from starlette.types import Receive, Scope, Send
 
+from sunhive_immich.adapters.demo import OWNER, Demo
+from sunhive_immich.adapters.immich import Immich
+from sunhive_immich.adapters.mcp_server import server
 from sunhive_immich.adapters.remote_http import (
     Introspection,
     ProtectedResource,
@@ -20,6 +23,10 @@ from sunhive_immich.adapters.remote_http import (
     protected_resource_app,
 )
 from sunhive_immich.adapters.remote_profile import RemoteSettings
+from sunhive_immich.adapters.render import Renderer
+from sunhive_immich.application.browse import Browse
+from sunhive_immich.application.processing import Processor
+from sunhive_immich.domain.photos import Scope as PhotoScope
 from sunhive_immich.domain.photos import Unavailable
 
 CONFIG = ProtectedResource(
@@ -143,6 +150,80 @@ def test_linked_principals_cannot_reuse_another_mcp_session():
                     json=payload,
                 )
                 assert unlinked.status_code == 403
+
+    asyncio.run(scenario())
+
+
+def test_remote_writer_keeps_selections_across_calls_only_for_linked_principal():
+    async def scenario():
+        edit_scopes = frozenset({"photo.edit", "photo.publish"})
+        config = replace(CONFIG, additional_scopes=edit_scopes)
+
+        async def verify(token):
+            subject, client_id = token.split(".")
+            return replace(
+                VALID, subject=subject, client_id=client_id, scopes=VALID.scopes | edit_scopes
+            )
+
+        async def check():
+            await library.access()
+
+        async with AsyncExitStack() as stack:
+            upstream = await stack.enter_async_context(
+                httpx.AsyncClient(
+                    base_url="https://demo.invalid/api/", transport=httpx.MockTransport(Demo())
+                )
+            )
+            library = Immich(upstream)
+            renderer = Renderer()
+            owners = {}
+            for principal in (("first", "client"), ("second", "client"), ("first", "other")):
+                app = server(
+                    Browse(library, renderer, PhotoScope(OWNER)),
+                    processor=Processor(renderer),
+                    extensions=lambda *_: None,
+                    writer_check=check,
+                    writer_tools=frozenset({"search_photos", "asset_preview"}),
+                    principal_bound=True,
+                )
+                app.settings.json_response = True
+                app.settings.transport_security = TransportSecuritySettings(
+                    allowed_hosts=["mcp.example.invalid"]
+                )
+                owners[principal] = app.streamable_http_app()
+                await stack.enter_async_context(app.session_manager.run())
+            transport = httpx.ASGITransport(
+                app=linked_browse_app(
+                    config, verify, owners, required_scopes=dict.fromkeys(owners, edit_scopes)
+                )
+            )
+            async with httpx.AsyncClient(transport=transport) as client:
+
+                async def call(token, name, arguments):
+                    response = await client.post(
+                        config.resource,
+                        headers={
+                            "Authorization": f"Bearer {token}",
+                            "Accept": "application/json, text/event-stream",
+                        },
+                        json={
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "method": "tools/call",
+                            "params": {"name": name, "arguments": arguments},
+                        },
+                    )
+                    assert response.status_code == 200
+                    assert "mcp-session-id" not in response.headers
+                    return response.json()["result"]
+
+                page = await call("first.client", "search_photos", {"limit": 1})
+                selection = {"sheet": page["structuredContent"]["sheet"], "number": 1}
+                for token in ("second.client", "first.other"):
+                    assert (await call(token, "asset_preview", selection))["isError"]
+                original = await call("first.client", "asset_preview", selection)
+                assert not original["isError"]
+                assert original["content"][0]["type"] == "image"
 
     asyncio.run(scenario())
 
