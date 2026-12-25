@@ -8,6 +8,8 @@ from uuid import UUID
 from sunhive_immich.adapters.v4.api import Api
 from sunhive_immich.domain.archive import digest
 from sunhive_immich.domain.limits import PREVIEW_BYTES
+from sunhive_immich.domain.metadata import capture
+from sunhive_immich.domain.operations import Refused
 from sunhive_immich.domain.photos import Unavailable
 from sunhive_immich.domain.transfers import ORIGINAL_BYTES, Copy, Media, identify_original
 
@@ -30,6 +32,16 @@ def _id(value: object) -> UUID:
     if not uid.int or str(uid) != value:
         raise Unavailable
     return uid
+
+
+def _capture_time(row: dict[str, object]) -> datetime:
+    value = row.get("fileCreatedAt")
+    if not isinstance(value, str):
+        raise Unavailable
+    try:
+        return capture(value).astimezone(UTC)
+    except (Refused, OverflowError):
+        raise Unavailable from None
 
 
 class V4Transfers:
@@ -64,6 +76,23 @@ class V4Transfers:
         ):
             raise Unavailable
         return token
+
+    async def _source_info(self, owner: UUID, asset: UUID) -> dict[str, object]:
+        if self._api.owner != owner:
+            raise Unavailable
+        await self._api.require(frozenset({"asset.read"}))
+        row = await self._api.asset(asset)
+        if (
+            row.get("visibility") != "timeline"
+            or row.get("isArchived") is not False
+            or row.get("isTrashed") is not False
+            or row.get("type") != "IMAGE"
+        ):
+            raise Unavailable
+        return row
+
+    async def capture_time(self, owner: UUID, asset: UUID) -> datetime:
+        return _capture_time(await self._source_info(owner, asset))
 
     async def download(self, asset: UUID, revision: str) -> bytes:
         if await self.check_download(self._api.owner, asset) != revision:
@@ -109,10 +138,28 @@ class V4Transfers:
         return albums
 
     async def publish(
-        self, data: bytes, source: UUID | None, album: UUID | None, *, original: bool = False
+        self,
+        data: bytes,
+        source: UUID | None,
+        album: UUID | None,
+        *,
+        original: bool = False,
+        capture_time: datetime | None = None,
+        client_edit: bool = False,
+        source_revision: str | None = None,
     ) -> Copy:
+        if (source is None) != (capture_time is None) or client_edit != (
+            source_revision is not None
+        ):
+            raise Unavailable
         media = Media.JPEG
-        if original:
+        if client_edit:
+            if source is None or original:
+                raise Unavailable
+            media = identify_original(data)
+            if media not in (Media.JPEG, Media.PNG, Media.WEBP):
+                raise Unavailable
+        elif original:
             if source is not None:
                 raise Unavailable
             media = identify_original(data)
@@ -125,10 +172,19 @@ class V4Transfers:
         name = f"sunhive-{source or 'upload'}-{checksum}.{media.value}"
         if target is None:
             stamp = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+            if source is not None:
+                snapshot = await self._source_info(self._api.owner, source)
+                if _capture_time(snapshot) != capture_time or (
+                    source_revision is not None and snapshot.get("checksum") != source_revision
+                ):
+                    raise Unavailable
             row = await self._api.request(
                 "POST",
                 "assets",
-                data={"fileCreatedAt": stamp, "fileModifiedAt": stamp},
+                data={
+                    "fileCreatedAt": capture_time.isoformat() if capture_time else stamp,
+                    "fileModifiedAt": stamp,
+                },
                 files={"assetData": (name, data, media.mime)},
             )
             if not isinstance(row, dict) or row.get("status") not in ("created", "duplicate"):
@@ -143,6 +199,7 @@ class V4Transfers:
         if (
             info.get("type") != ("VIDEO" if media in (Media.MP4, Media.MOV) else "IMAGE")
             or (not existing and (target == source or info.get("originalFileName") != name))
+            or (not existing and capture_time is not None and _capture_time(info) != capture_time)
             or await self.download(target, b64encode(_wire_checksum(data)).decode()) != data
         ):
             raise Unavailable

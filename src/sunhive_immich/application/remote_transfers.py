@@ -4,6 +4,7 @@ import asyncio
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict
+from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
@@ -13,6 +14,7 @@ from sunhive_immich.application.processing import Processor
 from sunhive_immich.application.transfers import Transfers, gallery, validate_template
 from sunhive_immich.application.versions import Versions
 from sunhive_immich.domain.archive import digest
+from sunhive_immich.domain.client_edits import ClientEditDraft
 from sunhive_immich.domain.operations import Action, Actor, Change, Outcome, Refused, State, Step
 from sunhive_immich.domain.photos import Unavailable
 from sunhive_immich.domain.processing import EditRecipe
@@ -24,11 +26,19 @@ from sunhive_immich.domain.transfers import (
     Export,
     FolderFile,
     ImportFile,
+    Media,
     UploadResult,
+    VersionPublication,
+    VersionReceipt,
     identify_original,
 )
 from sunhive_immich.ports.operations import Reviewer
-from sunhive_immich.ports.transfers import ExportStore, TransferBackend, UrlImport
+from sunhive_immich.ports.transfers import (
+    ExportStore,
+    TransferBackend,
+    UrlImport,
+    VersionLineageStore,
+)
 
 
 class _Dispatch[T]:
@@ -91,6 +101,7 @@ class RemoteTransfers:
         album: UUID | None = None,
         *,
         url_import: UrlImport | None = None,
+        lineage: VersionLineageStore | None = None,
     ):
         self.actor = actor
         self.reviewer = reviewer
@@ -102,6 +113,7 @@ class RemoteTransfers:
         self.staging = staging
         self.album = album
         self.url_import = url_import
+        self.lineage = lineage
 
     async def _session(self, browse: Browse) -> None:
         if self.current() is not browse or browse.scope.owner != self.actor.owner:
@@ -323,6 +335,8 @@ class RemoteTransfers:
         origin: str = "draft",
         original_checksum: str | None = None,
         original: bool = False,
+        capture_time: datetime | None = None,
+        client_draft: ClientEditDraft | None = None,
     ) -> UploadResult:
         album = self.album
         checksum = digest(data)
@@ -332,23 +346,61 @@ class RemoteTransfers:
             await self.remote.check_upload(self.actor.owner, album)
             if validate:
                 await validate()
+            if (
+                source is not None
+                and await self.remote.capture_time(self.actor.owner, source) != capture_time
+            ):
+                raise Unavailable
             return checksum
 
         async def upload(_: str) -> Copy:
-            return await self.remote.publish(data, source, album, original=original)
+            publication = None
+            if client_draft is not None:
+                if self.lineage is None:
+                    raise Unavailable
+                publication = VersionPublication(
+                    digest(client_draft.source.asset.bytes + change.arguments),
+                    client_draft.source.asset,
+                    client_draft.source.captured_at,
+                    client_draft.preview_sha256,
+                    checksum,
+                    album,
+                )
+                # A reservation survives process loss. If the outcome is unknown,
+                # reserve fails instead of silently repeating the remote mutation.
+                self.lineage.reserve(publication)
+            copy = await self.remote.publish(
+                data,
+                source,
+                album,
+                original=original,
+                capture_time=capture_time,
+                client_edit=client_draft is not None,
+                source_revision=client_draft.source.revision if client_draft is not None else None,
+            )
+            if publication is not None and self.lineage is not None:
+                self.lineage.finish(publication, copy)
+            return copy
+
+        content = "sanitized JPEG preview"
+        if client_draft is not None:
+            content = f"native client {client_draft.media.mime} bytes, may include private metadata"
+        elif original:
+            media = identify_original(data)
+            content = f"exact original {media.mime}, including metadata and possible GPS"
 
         change = _change(
             Action.UPLOAD,
             source or self.actor.owner,
             destination="Immich timeline",
             new_asset_album=str(album) if album else None,
-            content=(
-                f"exact original {identify_original(data).mime}, including metadata and possible GPS"
-                if original
-                else "sanitized JPEG preview"
-            ),
+            content=content,
             origin=origin,
             input_sha256=original_checksum,
+            capture_time=capture_time.isoformat() if capture_time else None,
+            source_revision_sha256=(
+                digest(client_draft.source.revision.encode()) if client_draft is not None else None
+            ),
             size=len(data),
             sha256=checksum,
             recipes=recipes,
@@ -475,6 +527,11 @@ class RemoteTransfers:
     async def publish(self, sheet: str, number: int, version: str) -> UploadResult:
         browse, drafts = self.current(), self.drafts()
         image = (await drafts.export_branch(browse, sheet, number, version))[-1]
+        try:
+            await self._session(browse)
+            capture_time = await self.remote.capture_time(self.actor.owner, image.source)
+        except Unavailable:
+            return UploadResult("denied")
 
         async def validate() -> None:
             if (
@@ -492,4 +549,55 @@ class RemoteTransfers:
             validate,
             image.recipes,
             original_checksum=image.original,
+            capture_time=capture_time,
         )
+
+    async def publish_client(
+        self, sheet: str, number: int, load_draft: Callable[[], Awaitable[ClientEditDraft]]
+    ) -> UploadResult:
+        """Publish a bounded, validated client result through the same reviewer and adapter."""
+        if self.lineage is None:
+            raise Unavailable
+        browse = self.current()
+        await self._session(browse)
+        draft = await load_draft()
+        source = draft.source
+        if (
+            draft.actor != self.actor
+            or identify_original(draft.content) != draft.media
+            or draft.media not in (Media.JPEG, Media.PNG, Media.WEBP)
+            or digest(draft.content) != draft.output_sha256
+        ):
+            raise Unavailable
+
+        async def validate() -> None:
+            if await load_draft() != draft or await browse.source_id(sheet, number) != source.asset:
+                raise Unavailable
+            revision = await self.remote.check_download(self.actor.owner, source.asset)
+            if revision != source.revision:
+                raise Unavailable
+
+        return await self._publish(
+            draft.content,
+            browse,
+            source.asset,
+            validate,
+            origin="native client edit",
+            original_checksum=draft.preview_sha256,
+            capture_time=source.captured_at,
+            client_draft=draft,
+        )
+
+    async def lookup_client_version(self, derived: UUID) -> VersionReceipt:
+        """Release a recorded relationship only while both photos are visible."""
+        if self.lineage is None:
+            raise Unavailable
+        browse = self.current()
+        await self._session(browse)
+        await browse.require_asset(derived)
+        receipt = self.lineage.lookup(derived)
+        if receipt is None:
+            raise Unavailable
+        await browse.require_asset(receipt.publication.source)
+        await self._session(browse)
+        return receipt

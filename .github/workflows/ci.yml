@@ -11,7 +11,7 @@ on:
         description: Focus for the combined development branch
         type: choice
         required: true
-        options: [writer, workbench, access, operations, processing, discovery, transport]
+        options: [writer, workbench, access, operations, processing, discovery, transport, inline-edit]
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.focus || github.event_name }}
   cancel-in-progress: false
@@ -46,7 +46,7 @@ jobs:
       - name: Check boundaries and selected behavior
         if: github.event_name != 'release'
         env:
-          FOCUS: ${{ startsWith(github.ref, 'refs/heads/checks/workbench/writer-') && 'writer' || github.event_name == 'push' && 'workbench' || inputs.focus }}
+          FOCUS: ${{ startsWith(github.ref, 'refs/heads/checks/workbench/inline-edit-') && 'inline-edit' || startsWith(github.ref, 'refs/heads/checks/workbench/writer-') && 'writer' || github.event_name == 'push' && 'workbench' || inputs.focus }}
         run: |
           case "$FOCUS" in
             writer) set -- tests/test_{writer,writer_batch,reports,render,archive,metadata,collections,insights,remote_transfers,organization,operations,registry,restricted,pilot,workbench,read_contract,discovery}.py ;;
@@ -56,11 +56,12 @@ jobs:
             processing) set -- tests/test_{processing,render,stdio}.py ;;
             discovery) set -- tests/test_{demo,discovery,read_contract,curation}.py ;;
             transport) set -- tests/test_{http,stdio}.py ;;
+            inline-edit) set -- tests/test_{remote_http,client_edits,host_attachments,remote_transfers,operations,restricted,stdio}.py ;;
             *) exit 2 ;;
           esac
           uv run --frozen pytest -q tests/test_architecture.py "$@"
       - name: Verify packaged workbench and runtime image
-        if: github.event_name != 'workflow_dispatch' || inputs.focus == 'workbench'
+        if: github.event_name == 'release' || inputs.focus == 'workbench' || (github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/checks/workbench/inline-edit-'))
         run: |
           docker build -t sunhive-m9:ci .
           uv run --frozen python tests/integration/packaged.py

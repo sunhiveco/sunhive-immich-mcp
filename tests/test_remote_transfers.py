@@ -1,7 +1,9 @@
 """Generated transport fixtures only. No external services or shell tools."""
 
 import asyncio
+import json
 from base64 import b64encode
+from datetime import datetime
 from hashlib import sha1
 from types import SimpleNamespace
 from uuid import uuid4
@@ -9,17 +11,20 @@ from zipfile import ZipFile
 
 import pytest
 
+from sunhive_immich.adapters.database.sqlite.version_lineage import VersionLineage
 from sunhive_immich.adapters.export_store import PrivateExports
 from sunhive_immich.adapters.v4.transfers import V4Transfers
 from sunhive_immich.application.remote_transfers import RemoteTransfers
 from sunhive_immich.application.transfers import Transfers
 from sunhive_immich.domain.archive import Rendition, digest
+from sunhive_immich.domain.client_edits import ClientEditDraft, ClientEditSource
 from sunhive_immich.domain.operations import Actor
 from sunhive_immich.domain.photos import Unavailable
-from sunhive_immich.domain.transfers import ORIGINAL_BYTES
+from sunhive_immich.domain.transfers import ORIGINAL_BYTES, Media
 
 OWNER, ALBUM, ASSET, SOURCE = (uuid4() for _ in range(4))
 JPEG = b"\xff\xd8\xffgenerated preview\xff\xd9"
+SOURCE_CAPTURE = "2020-01-02T03:04:05.678-05:00"
 
 
 class Api:
@@ -29,6 +34,8 @@ class Api:
     adds = 0
     content = JPEG
     name = "preexisting.jpg"
+    source_capture = SOURCE_CAPTURE
+    uploaded_capture = SOURCE_CAPTURE
 
     async def require(self, grants):
         assert "asset.read" in grants
@@ -44,6 +51,7 @@ class Api:
             "isTrashed": False,
             "type": "IMAGE",
             "originalFileName": self.name,
+            "fileCreatedAt": self.source_capture if uid == SOURCE else self.uploaded_capture,
             "checksum": b64encode(sha1(JPEG, usedforsecurity=False).digest()).decode(),
         }
 
@@ -59,6 +67,7 @@ class Api:
             self.posts += 1
             self.existing = True
             self.name, data, mime = kwargs["files"]["assetData"]
+            self.uploaded_capture = kwargs["data"]["fileCreatedAt"]
             assert data == JPEG and mime == "image/jpeg"
             return {"id": str(ASSET), "status": "created"}
         if (method, path) == ("PUT", f"albums/{ALBUM}/assets"):
@@ -78,6 +87,7 @@ class Api:
 class Session:
     scope = SimpleNamespace(owner=OWNER)
     allow = True
+    invisible = None
 
     def __init__(self, directory):
         self.api = Api()
@@ -105,6 +115,11 @@ class Session:
     async def selection(self, sheet):
         return [SimpleNamespace(id=SOURCE), SimpleNamespace(id=ASSET)]
 
+    async def require_asset(self, asset):
+        if asset not in (SOURCE, ASSET) or asset == self.invisible:
+            raise Unavailable
+        return SimpleNamespace(id=asset)
+
     async def verify_session(self):
         pass
 
@@ -112,6 +127,7 @@ class Session:
         return JPEG
 
     async def confirm(self, plan):
+        self.reviewed = json.loads(plan.steps[0].change.arguments)
         return self.allow
 
     async def export_branch(self, browse, sheet, number, version):
@@ -154,6 +170,126 @@ def test_derived_copy_has_source_and_denial_causes_no_write(tmp_path):
     result = asyncio.run(session.service.publish("page", 1, "version"))
     assert result.copy.source == SOURCE and result.copy.asset == ASSET
     assert str(SOURCE) in session.api.name
+    captured = datetime.fromisoformat(SOURCE_CAPTURE)
+    assert datetime.fromisoformat(session.reviewed["capture_time"]) == captured
+    assert datetime.fromisoformat(session.api.uploaded_capture) == captured
+
+
+def test_capture_time_changes_during_review(tmp_path):
+    class Shifted(Session):
+        async def confirm(self, plan):
+            self.api.source_capture = "2021-01-02T03:04:05.678-05:00"
+            return True
+
+    session = Shifted(tmp_path)
+    result = asyncio.run(session.service.publish("page", 1, "version"))
+    assert result.status == "denied" and session.api.posts == 0
+
+
+def test_capture_time_mismatch_after_upload_is_uncertain(tmp_path):
+    session = Session(tmp_path)
+
+    class Changed(Api):
+        async def request(self, method, path, **kwargs):
+            result = await super().request(method, path, **kwargs)
+            if (method, path) == ("POST", "assets"):
+                self.uploaded_capture = "2021-01-02T03:04:05.678-05:00"
+            return result
+
+    api = Changed()
+    session.service.remote = V4Transfers(api)
+    result = asyncio.run(session.service.publish("page", 1, "version"))
+    assert result.status == "uncertain" and api.posts == 1 and api.adds == 0
+
+
+def _client_draft(session):
+    return ClientEditDraft(
+        session.service.actor,
+        ClientEditSource(
+            SOURCE,
+            b64encode(sha1(JPEG, usedforsecurity=False).digest()).decode(),
+            datetime.fromisoformat(SOURCE_CAPTURE),
+        ),
+        digest(b"source preview"),
+        digest(JPEG),
+        Media.JPEG,
+        JPEG,
+    )
+
+
+def test_client_publication_preserves_capture_and_records_scoped_lineage(tmp_path):
+    session = Session(tmp_path)
+    session.service.lineage = VersionLineage(tmp_path, OWNER, "fixture.example")
+
+    async def load_draft():
+        return _client_draft(session)
+
+    session.allow = False
+    assert asyncio.run(session.service.publish_client("page", 1, load_draft)).status == "denied"
+    assert session.api.posts == 0
+    session.allow = True
+    result = asyncio.run(session.service.publish_client("page", 1, load_draft))
+    assert result.status == "created" and result.copy.source == SOURCE
+    assert session.reviewed["origin"] == "native client edit"
+    assert "may include private metadata" in session.reviewed["content"]
+    reopened = VersionLineage(tmp_path, OWNER, "fixture.example")
+    receipt = reopened.lookup(ASSET)
+    assert receipt.derived == ASSET
+    assert receipt.publication.source == SOURCE
+    assert receipt.publication.captured_at == datetime.fromisoformat(SOURCE_CAPTURE)
+    assert receipt.publication.output_sha256 == digest(JPEG)
+    assert VersionLineage(tmp_path, uuid4(), "fixture.example").lookup(ASSET) is None
+    assert VersionLineage(tmp_path, OWNER, "other.example").lookup(ASSET) is None
+    session.service.lineage = reopened
+    assert asyncio.run(session.service.lookup_client_version(ASSET)) == receipt
+    for hidden in (SOURCE, ASSET):
+        session.invisible = hidden
+        with pytest.raises(Unavailable):
+            asyncio.run(session.service.lookup_client_version(ASSET))
+
+
+def test_unverified_client_save_reservation_blocks_repeat(tmp_path):
+    session = Session(tmp_path)
+    client = session.service
+    client.lineage = VersionLineage(tmp_path, OWNER, "fixture.example")
+    session.api.content = b"unverified response"
+
+    async def load_draft():
+        return _client_draft(session)
+
+    assert asyncio.run(client.publish_client("page", 1, load_draft)).status == "uncertain"
+    assert session.api.posts == 1 and client.lineage.lookup(ASSET) is None
+    client.lineage = VersionLineage(tmp_path, OWNER, "fixture.example")
+    assert asyncio.run(client.publish_client("page", 1, load_draft)).status == "uncertain"
+    assert session.api.posts == 1 and session.api.adds == 0
+
+
+def test_client_save_rechecks_revision_after_duplicate_lookup(tmp_path):
+    class SourceChanged(Api):
+        changed = False
+
+        async def request(self, method, path, **kwargs):
+            result = await super().request(method, path, **kwargs)
+            if (method, path) == ("POST", "assets/bulk-upload-check"):
+                self.changed = True
+            return result
+
+        async def asset(self, uid):
+            row = await super().asset(uid)
+            if self.changed and uid == SOURCE:
+                row["checksum"] = b64encode(bytes(20)).decode()
+            return row
+
+    session = Session(tmp_path)
+    api = SourceChanged()
+    session.service.remote = V4Transfers(api)
+    session.service.lineage = VersionLineage(tmp_path, OWNER, "fixture.example")
+
+    async def load_draft():
+        return _client_draft(session)
+
+    result = asyncio.run(session.service.publish_client("page", 1, load_draft))
+    assert result.status == "uncertain" and api.posts == 0
 
 
 def test_private_exports_and_reviewed_cleanup(tmp_path):
@@ -532,8 +668,6 @@ class FolderSession(Session):
 
 
 def test_browser_folder_and_verified_removal(tmp_path):
-    import json
-
     service = FolderSession(tmp_path).service
     ids = tuple(uuid4() for _ in range(200))
     receipt = asyncio.run(service.folder(ids))

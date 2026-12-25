@@ -85,6 +85,8 @@ class WriterSettings(BaseModel):
     full_folders: StrictBool = False
     durable_staging: StrictBool = False
     import_hosts: frozenset[str] = frozenset()
+    attachment_host: str | None = None
+    attachment_path_prefix: str | None = None
     link_receipts: Path | None = None
     share_prefix: Annotated[str, Field(min_length=1, max_length=128)] | None = None
     uploads: StrictBool = False
@@ -111,9 +113,15 @@ class WriterProfile(Profile):
             ("share_create" in policy.actions and "share_revoke" not in policy.actions)
             or not policy.owned_library
             or (
-                (policy.originals or policy.durable_staging or policy.import_hosts)
+                (
+                    policy.originals
+                    or policy.durable_staging
+                    or policy.import_hosts
+                    or policy.attachment_host is not None
+                )
                 and not policy.uploads
             )
+            or ((policy.attachment_host is None) != (policy.attachment_path_prefix is None))
             or (policy.link_receipts is not None and not policy.link_receipts.is_absolute())
             or (
                 policy.share_prefix is not None

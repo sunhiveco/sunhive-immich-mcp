@@ -41,7 +41,7 @@ def create(client, route, **kwargs):
     return result.json()
 
 
-def upload(client, color, visibility="timeline"):
+def upload(client, color, visibility="timeline", timestamp="2024-04-01T09:00:00.000Z"):
     buffer = io.BytesIO()
     photo = Image.new("RGB", (480, 320), color)
     if color == "green":
@@ -51,7 +51,6 @@ def upload(client, color, visibility="timeline"):
             (240, 160), "SUNHIVE", font=ImageFont.load_default(size=74), fill="black", anchor="mm"
         )
     photo.save(buffer, format="JPEG", quality=95)
-    timestamp = "2024-04-01T09:00:00.000Z"
     fields = {"fileCreatedAt": timestamp, "fileModifiedAt": timestamp, "visibility": visibility}
     image = {"assetData": (f"{color}.jpg", buffer.getvalue(), "image/jpeg")}
     return create(client, "assets", data=fields, files=image)["id"]
@@ -113,7 +112,7 @@ async def main():
         )
         session = create(reader, "auth/login", json=other)
         reader.headers["Authorization"] = "Bearer " + session["accessToken"]
-        private = upload(owner, "blue")
+        private = upload(owner, "blue", timestamp="2024-04-01T23:30:00.000-05:00")
         shared = upload(owner, "yellow")
         mine = upload(reader, "green")
         archived = upload(reader, "red", "archive")

@@ -18,6 +18,7 @@ The unit of isolation is a single MCP session over stdio or authenticated loopba
 | adapters/archive.py | Local directory admission | SQLite repository and domain |
 | adapters/database/sqlite/ | SQL, schema migrations, transactions, sidecar checks and exception translation | Its own private schema and domain |
 | adapters/http_server.py | Loopback listener and authentication | None |
+| adapters/remote_http.py | Protected-resource metadata and authenticated request boundary for a future remote profile. A trusted verifier and per-principal dispatcher are injected. | None |
 | adapters/restricted.py | TLS trust, destination and method restrictions, key injection | Domain |
 | adapters/profile.py | Strict local policy and approved asset IDs | Domain |
 | adapters/credentials.py | Private key file validation, disconnected from demo | Domain |
@@ -27,6 +28,7 @@ The unit of isolation is a single MCP session over stdio or authenticated loopba
 | domain/writes.py, metadata.py, collections.py and transfers.py | Intent, validation and transfer receipts | Domain |
 | ports/writes.py, catalog.py and transfers.py | Mutation, listing, storage and delivery contracts | Domain |
 | application/writes.py, remote_transfers.py and insights.py | Bind plans, review effects and aggregate authorized results | Application, ports and domain |
+| domain/client_edits.py and application/client_edits.py | Source-bound handoff tickets and validated drafts. Bind edit output to the authenticated session and recheck source access before and after validation. | Domain and ports within their respective layers |
 | adapters/v4/ | Account binding, scoped HTTP, verification and mutation requests | Domain, v4 API, shared HTTP and search translation |
 | adapters/catalog_tools.py, insights_tools.py and transfer_tools.py | Register operator capabilities | Shared MCP schemas and staging, application, ports and domain |
 | bootstrap.py | Process lifetime and dependency injection | All |
@@ -35,9 +37,13 @@ The domain, ports and application use the standard library. Extend a use case th
 
 A search returns a bounded page. Browse filters each asset and remembers its ID in display order. A sheet request resolves that page, verifies current ownership and visibility for each selection and fetches only the requested rendition. An unavailable item fails the sheet without renumbering the rest. No original fallback is permitted. A session retains up to 32 pages, each usable for five minutes. Browsing persists no media. The optional generated workbench can store reviewed versions in a separate private archive.
 
+The remote edit profile uses stateless HTTP. Its authenticated dispatcher gives each linked OAuth subject and client pair a dedicated app with its own bounded Browse selections and reviewed edit state. Expiring sheet handles and edit tickets can survive independent HTTP calls from that pair. Every call still verifies OAuth access and Immich permissions, and each retained edit rechecks its source. Stdio and remote browsing profiles retain session-local selections.
+
 [Rendering](RENDERING.md) runs in a resource-limited child interpreter. The restricted integration path launches a fresh networkless container for each decode. Only the synthetic demo uses the local child interpreter directly. Future worker jobs should receive short-lived input handles and resource limits. Workers must have no Immich credentials. Mutation planning and approval belong to the application layer. A database or filesystem adapter must never become an alternative path into the Immich library.
 
 The [editing and version specification](TECHNICAL_SPEC.md) assigns policy, approval, draft state, rendering and future persistence to these layers. Only bootstrap selects concrete providers.
+
+The remote request boundary and client handoff application are opt-in building blocks. Existing entry points retain their current profiles. Complete remote identity linking, client attachment wiring, durable lineage and deployment configuration before exposing remote publication.
 
 ## Workbench contracts
 
