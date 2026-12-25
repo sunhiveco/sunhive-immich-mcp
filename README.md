@@ -1,6 +1,13 @@
 # SunHive Immich MCP
 
-Search a photo collection, see a numbered contact sheet, then inspect a pick by number. This independent Python MCP server is an early **synthetic demo**. No Immich account, API key, photo mount or network service is required. The optional [local stdio pilot](docs/PILOT.md) starts with identity verification only.
+SunHive Immich MCP is a self-hosted Python MCP server for browsing photos and approving edits in Immich. Start with the generated demo, then choose an opt-in profile for your own test instance. The demo needs only a local process and an MCP client.
+
+| Profile | Start here |
+|---|---|
+| Generated photos over stdio | Follow the quickstart below. |
+| Scoped Immich browsing over stdio | Verify identity and configure an explicit photo scope in the [local pilot guide](docs/PILOT.md). |
+| Reviewed Immich operations over stdio | Use a dedicated test account and the [terminal-reviewed writer guide](docs/WRITER.md). |
+| ChatGPT native editing and reviewed save | Run the [opt-in OAuth pilot](docs/REMOTE_EDIT.md) with a separate HTTPS endpoint and a disposable Immich library. |
 
 ## Try the demo
 
@@ -32,15 +39,16 @@ Add `--workbench` to the stdio arguments for [local version storage, transfer ve
 
 ## Project status
 
-See [M9 validation](docs/M9.md) for the isolated Docker demo, client setup and authentication plan.
+See [compatibility and limitations](docs/COMPATIBILITY.md) for the preview scope and evidence. The [isolated Docker demo](docs/M9.md) exercises the packaged stdio profile with generated media.
 
 Synthetic stdio adds five tools to preview edits, list and compare drafts, apply a preset to several pictures and compose images. Try asking for a black-and-white version of photo 02 and compare it with the source. See the [technical specification](docs/TECHNICAL_SPEC.md) and [permission-aware discovery](docs/TOOL_REGISTRATION.md).
 
-Nine shared read-only [tools](docs/MCP_TOOLS.md) exercise a subset of the [Immich v4.0.0 contract](https://github.com/immich-app/immich/blob/v4.0.0/open-api/immich-openapi-specs.json). Use stdio or [authenticated loopback HTTP](docs/HTTP.md). Search, count, explore relationships on a selection and compare up to four previews. Hosted CI checks the read adapter against [disposable Immich](docs/INTEGRATION.md). An experimental [local writer](docs/WRITER.md) supports reviewed changes and transfers on disposable Immich. Remote OAuth remains on the [roadmap](docs/ROADMAP.md).
+The Immich integration targets v4.0.0. The connected ChatGPT pilot verified selection, native image editing, automatic file return, inline comparison and a terminal-approved save through SunHive. The saved image keeps the source capture time and an original link in SunHive's receipt. The same workflow uses the client's native editor without an OpenAI API key or a file picker. The pilot used a dedicated test account with generated media. [Pilot evidence](docs/TECHNICAL_SPEC.md#proof-of-concept-and-product-scope)
 
 - [Product requirements](docs/PRODUCT_REQUIREMENTS.md) and [feature inventory](docs/FEATURE_PARITY.md)
 - [Architecture](docs/ARCHITECTURE.md) and [decision records](docs/decisions/0001-boundaries.md)
 - [Security](SECURITY.md), [permissions](docs/PERMISSIONS.md) and [pilot gates](docs/PRODUCTION_TESTING.md)
 - [Testing](docs/TESTING.md) and [contributing](CONTRIBUTING.md)
+- [v0.1.0 preview notes](docs/RELEASE_NOTES.md) and [roadmap](docs/ROADMAP.md)
 
 MIT licensed. Independent community project with no affiliation to the Immich team.

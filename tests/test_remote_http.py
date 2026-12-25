@@ -21,6 +21,7 @@ from sunhive_immich.adapters.remote_http import (
     VerifiedAccess,
     linked_browse_app,
     protected_resource_app,
+    recheck_request_access,
 )
 from sunhive_immich.adapters.remote_profile import RemoteSettings
 from sunhive_immich.adapters.render import Renderer
@@ -166,6 +167,7 @@ def test_remote_writer_keeps_selections_across_calls_only_for_linked_principal()
             )
 
         async def check():
+            await recheck_request_access()
             await library.access()
 
         async with AsyncExitStack() as stack:
@@ -224,6 +226,64 @@ def test_remote_writer_keeps_selections_across_calls_only_for_linked_principal()
                 original = await call("first.client", "asset_preview", selection)
                 assert not original["isError"]
                 assert original["content"][0]["type"] == "image"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("change", ["revoked", "scope", "outage"])
+def test_request_held_for_review_rechecks_access_before_continuing(change):
+    async def scenario():
+        review_started, review_finished = asyncio.Event(), asyncio.Event()
+        initial = replace(VALID, scopes=VALID.scopes | {"photo.edit"})
+        access = initial
+        in_review = False
+        dispatched = []
+
+        async def verify(token):
+            if token == "other":
+                return replace(initial, subject="other")
+            assert token == "reviewed"
+            if in_review and change == "outage":
+                raise TimeoutError
+            return access
+
+        async def respond(scope, receive, send):
+            try:
+                await recheck_request_access()
+            except VerificationUnavailable:
+                response = JSONResponse({"authorized": False}, status_code=403)
+            else:
+                dispatched.append(True)
+                response = JSONResponse({"authorized": True})
+            await response(scope, receive, send)
+
+        async def hold_for_review(scope, receive, send):
+            review_started.set()
+            await review_finished.wait()
+            await respond(scope, receive, send)
+
+        config = replace(CONFIG, additional_scopes=frozenset({"photo.edit"}))
+        guarded = linked_browse_app(
+            config, verify, {("first", "client"): hold_for_review, ("other", "client"): respond}
+        )
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=guarded)) as client:
+            request = asyncio.create_task(
+                client.post(config.resource, headers={"Authorization": "Bearer reviewed"})
+            )
+            await review_started.wait()
+            in_review = True
+            if change == "revoked":
+                access = None
+            elif change == "scope":
+                access = VALID
+            other = await client.post(config.resource, headers={"Authorization": "Bearer other"})
+            assert other.json() == {"authorized": True}
+            review_finished.set()
+            response = await request
+            assert response.status_code == 403 and response.json() == {"authorized": False}
+            assert dispatched == [True]
+        with pytest.raises(VerificationUnavailable):
+            await recheck_request_access()
 
     asyncio.run(scenario())
 

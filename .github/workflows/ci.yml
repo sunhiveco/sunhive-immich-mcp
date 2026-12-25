@@ -11,7 +11,7 @@ on:
         description: Focus for the combined development branch
         type: choice
         required: true
-        options: [writer, workbench, access, operations, processing, discovery, transport, inline-edit]
+        options: [writer, workbench, access, operations, processing, discovery, transport, inline-edit, preview]
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.focus || github.event_name }}
   cancel-in-progress: false
@@ -46,7 +46,7 @@ jobs:
       - name: Check boundaries and selected behavior
         if: github.event_name != 'release'
         env:
-          FOCUS: ${{ startsWith(github.ref, 'refs/heads/checks/workbench/inline-edit-') && 'inline-edit' || startsWith(github.ref, 'refs/heads/checks/workbench/writer-') && 'writer' || github.event_name == 'push' && 'workbench' || inputs.focus }}
+          FOCUS: ${{ startsWith(github.ref, 'refs/heads/checks/workbench/preview-') && 'preview' || startsWith(github.ref, 'refs/heads/checks/workbench/inline-edit-') && 'inline-edit' || startsWith(github.ref, 'refs/heads/checks/workbench/writer-') && 'writer' || github.event_name == 'push' && 'workbench' || inputs.focus }}
         run: |
           case "$FOCUS" in
             writer) set -- tests/test_{writer,writer_batch,reports,render,archive,metadata,collections,insights,remote_transfers,organization,operations,registry,restricted,pilot,workbench,read_contract,discovery}.py ;;
@@ -57,11 +57,12 @@ jobs:
             discovery) set -- tests/test_{demo,discovery,read_contract,curation}.py ;;
             transport) set -- tests/test_{http,stdio}.py ;;
             inline-edit) set -- tests/test_{remote_http,client_edits,host_attachments,remote_transfers,operations,restricted,stdio}.py ;;
+            preview) set -- tests/test_{remote_http,client_edits,host_attachments,remote_transfers,archive,operations,restricted,pilot,render,stdio}.py ;;
             *) exit 2 ;;
           esac
           uv run --frozen pytest -q tests/test_architecture.py "$@"
       - name: Verify packaged workbench and runtime image
-        if: github.event_name == 'release' || inputs.focus == 'workbench' || (github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/checks/workbench/inline-edit-'))
+        if: github.event_name == 'release' || inputs.focus == 'workbench' || inputs.focus == 'preview' || (github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/checks/workbench/inline-edit-'))
         run: |
           docker build -t sunhive-m9:ci .
           uv run --frozen python tests/integration/packaged.py
@@ -70,8 +71,21 @@ jobs:
           echo "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  trivy.tar.gz" | sha256sum -c -
           tar -xzf trivy.tar.gz trivy
           ./trivy image --image-src docker --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 1 sunhive-m9:ci
+      - name: Reinstall and exercise the release wheel
+        if: github.event_name == 'release' || inputs.focus == 'preview' || startsWith(github.ref, 'refs/heads/checks/workbench/preview-')
+        env:
+          PYTHON_VERSION: ${{ matrix.python }}
+        run: |
+          candidate="$RUNNER_TEMP/sunhive-candidate"
+          uv build --no-sources --python "$PYTHON_VERSION" --out-dir "$candidate/dist"
+          uv export --frozen --no-dev --no-emit-project --format requirements-txt --output-file "$candidate/requirements.txt"
+          uv venv --python "$PYTHON_VERSION" "$candidate/wheel-env"
+          uv pip sync --python "$candidate/wheel-env/bin/python" "$candidate/requirements.txt"
+          uv pip install --python "$candidate/wheel-env/bin/python" --no-deps "$candidate"/dist/*.whl
+          uv pip check --python "$candidate/wheel-env/bin/python"
+          uv run --frozen python tests/integration/packaged.py --wheel-cli "$candidate/wheel-env/bin/sunhive-immich-mcp"
+          sha256sum "$candidate"/dist/*
       - name: Release tests and distribution
         if: github.event_name == 'release'
         run: |
           uv run --frozen pytest -q
-          uv build --no-sources

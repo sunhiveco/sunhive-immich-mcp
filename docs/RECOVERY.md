@@ -1,0 +1,22 @@
+# Preview recovery and performance checks
+
+SunHive keeps final version receipts and pending publication reservations in its private writer directory. A receipt records a verified Immich asset and its source. A reservation records intent before dispatch. It can survive an interruption after Immich accepts the upload and before SunHive commits the receipt. Edit tickets and pending approvals expire and are cleared on restart.
+
+## Resolve an uncertain publication
+
+1. Pause publication for the affected account. Record the source ID, approved output SHA-256, capture timestamp, destination and any derived ID returned by Immich. Use the affected account's private records for these details. Keep them out of shared logs and support reports.
+2. Use the linked account in Immich to inspect the intended timeline or album. A new SunHive client edit is normally named `sunhive-<source-id>-<output-sha256>.<extension>`. Use the name only to locate candidates. Verify each candidate's original download against the approved SHA-256, confirm its capture instant and destination, and distinguish it from the source asset. Zero or several matches leave the result unresolved.
+3. If you know the derived ID, query `version_source` after a fresh sign-in. A matching receipt confirms that SunHive committed the relationship. An unavailable receipt can mean a pending reservation or a visibility or permission change. Keep a verified asset and the pending reservation if upload succeeded without a receipt. Ordinary preview operations cannot adopt an asset into lineage or clear a pending reservation. Leave the publication unresolved for maintenance review. Preserve the original and avoid retrying with modified output to get around the reservation.
+4. Resume unrelated work after isolating the uncertain operation. Recovering SunHive state does not require reverting the Immich database or deleting a photo. A successful repeat of a read or a missing preview does not establish that an earlier write failed.
+
+## Back up and restore the writer store
+
+1. Stop the SunHive writer and wait for active operations to finish or record any outstanding operation as uncertain. Copy the whole configured private `directory`, including `sunhive-version-lineage.sqlite3` and any SQLite sidecars, to protected storage. Keep the matching SunHive version and the instance and owner mapping with the backup. Store credentials through the operator's separate secrets backup process.
+2. Restore into a new, private directory using mode `0700`. Keep SQLite files and any sidecars as regular, singly linked files, with mode `0600` and owned by the SunHive process user. Run a SQLite integrity check on a disposable copy. Keep the original backup available for another recovery attempt.
+3. Start the matching build against disposable fixtures and the restored store. Verify that a known completed version still resolves to the same source, capture timestamp and checksum. In the rehearsal, confirm that an interrupted publication stays unavailable through `version_source` and that a repeated request cannot create a second asset. Keep newer reservations and receipts when rolling back. An older backup can omit writes accepted after its cutoff, so reconcile that interval in Immich before resuming affected publication.
+
+The [recovery regression tests](../tests/test_remote_transfers.py) use a disposable provider, interrupt the flow after upload verification and before receipt persistence, and copy the stopped store. A verified receipt survives restore, and both completed and pending publications prevent a second upload or album change. The tests simulate cancellation at the application boundary. They do not crash an actual Immich server or repair a pending receipt automatically.
+
+## Measure a disposable installation
+
+Use the generated stdio demo to measure startup to `initialize`, then run `search_photos`, `asset_preview` and `asset_contact_sheet` repeatedly. Record the build, OS, runtime, hardware, fixture size, sample count, p50 and p95. Capture the server and image worker's memory peak, and record which stage rejects or cancels an oversized or busy request. The [packaged fixture](../tests/integration/packaged.py) provides a bounded installed-image smoke check. Repeat on a larger generated Immich library to characterize OAuth connector and worker behavior, with local rendering, network handoff, editor latency and human approval timed separately. Demo timings establish a local baseline. They do not predict full-library or hosted connector performance.
