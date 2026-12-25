@@ -8,7 +8,7 @@ Before live validation, check direct asset sharing, redaction and worker isolati
 
 ## Current development status
 
-The generated [workbench](WORKBENCH.md) and the opt-in local stdio `writer` serve different purposes. The workbench changes generated data. The writer can operate across the configured owner's Immich library. It requires explicit configuration, individual API permissions and trusted terminal review for writes. The scoped read profiles remain read-only. HTTP serves generated scenes only.
+The generated [workbench](WORKBENCH.md) changes generated data. The opt-in local stdio `writer` can operate across the configured owner's Immich library. It requires explicit configuration, individual API permissions and trusted terminal review for writes. The scoped read profiles remain read-only. The opt-in OAuth remote edit profile exposes only photo selection, preview, reviewed edits and version lineage for a linked account.
 
 These entries describe code in the development tree. Acceptance requires recorded results for the release revision. The milestone lists below describe the complete target scope and gates.
 
@@ -16,32 +16,31 @@ These entries describe code in the development tree. Acceptance requires recorde
 |---|---|---|
 | M5–M9 | Scoped photo browsing, read profiles and writer-only [directory](COLLECTIONS.md) and [scan](INSIGHTS.md) tools | Direct asset sharing checks, large-library behavior, desktop client and rendering evidence |
 | M10 | Permission-aware reads, explicit writer actions, terminal review, expiry, state fingerprints, replay prevention, generated undo and reviewed metadata undo | Durable reconciliation after disconnect, extended remote undo and concurrent-write handling |
-| M11–M12 | Draft edits, local generated archive, [metadata and stack actions](METADATA.md), private albums and membership | Native reversible edits, durable remote lineage, account-wide change review and per-action v4 validation |
+| M11–M12 | Draft edits, local generated archive, [metadata and stack actions](METADATA.md), private albums and membership, and durable lineage for reviewed client edits | Native reversible edits, multi-parent lineage, account-wide change review and per-action v4 validation |
 | M13 | [Reviewed transfers](TRANSFERS.md), local and allowlisted imports, resumable private staging, sanitized preview uploads, approved draft publication, private original and ZIP exports, session cleanup | Full-resolution derived images, native multipart sessions and reconciliation, broader formats and handoffs |
 | M14 | [Expiring links and event filing](COLLECTIONS.md), selected trash and restore, job requests, queue status and people merges | Unattended event automation, per-job completion and merge side effects |
 | M15 | [SDR thumbnail evaluation and rankings](CURATION.md), event and book suggestions | Original and HDR evaluation, representative visual acceptance and false-positive analysis |
-| M16–M17 | Local presets, batches, compositions and horizontal stitching. The [inline gallery proof of concept](TECHNICAL_SPEC.md#proof-of-concept-and-product-scope) showed native ChatGPT edits and comparison. A separate direct Immich API test verified upload and native stacking. | Complete the edit and save path through SunHive MCP, plus advanced geometry, full-resolution processing and verified multi-source publication |
+| M16–M17 | Local presets, batches, compositions and horizontal stitching. The [connected pilot](TECHNICAL_SPEC.md#proof-of-concept-and-product-scope) verified native editing, automatic file return, reviewed save and inline retrieval through SunHive MCP. | Validate additional clients and image operations, advanced geometry, full-resolution source processing and multi-source publication. |
 | M18 | [62 reference tool mappings](FEATURE_PARITY.md), permissions, tests and intentional restrictions | Compare release limits and record passing evidence for every option |
 | M19–M20 | [Release checklist](RELEASE_CHECKLIST.md), archive recovery and demo guide | Compatibility matrix, independent security review, client and performance measurements, authorized release |
 | M21 | Book plans, proposed event labels and offline checks of separate profiles | Scheduling, interactive configuration, administrative interface and book output |
 
 ## First-release milestones
 
-Start all four milestones in parallel using generated fixtures and explicit contracts. M0–M25 below retain the long-term scope. The entries in this table set the first-release boundary. **No OpenAI API integration.**
+M0–M25 below retain the long-term scope. This table records the first-release boundary and the results for one OAuth-connected ChatGPT configuration using a generated fixture. **No OpenAI API integration.**
 
-| Milestone | Deliverable | Exit condition |
+| Milestone | Pilot evidence | Remaining release checks |
 |---|---|---|
-| 1. Connect and browse | ChatGPT remote OAuth, linked owner and permission policy, existing search and preview tools, and numbered inline selection | A real ChatGPT client shows the same selected preview as the assistant. Cross-owner access, revoked credentials, malformed tokens and out-of-scope operations fail. |
-| 2. Prove automatic edit return | Authorized rendition to ChatGPT's native editor, host-returned file staged against the selected source, and inline comparison | A fresh native edit comes back through MCP without file selection. Verify actual bytes and provenance. If the host cannot return the file, record the blocked step before extending the client integration. |
-| 3. Approve, save and link | Extend the reviewed publisher and reconcile through Immich. Preserve capture date and durable original linkage. Offer an approved native stack with original primary. | Read back the saved bytes and capture date. Verify lineage after restart, unchanged source bytes and edits, and any requested stack. Reject stale approvals and handle duplicate or uncertain writes. |
-| 4. Verify and release | Disposable Immich acceptance, permission and recovery tests, setup documentation and one focused Blacksmith check | Record client evidence per stage and a focused result for the integrated commit. Obtain separate approval for a public release. |
+| 1. Connect and browse | Passed. The real connector authenticated the non-admin account and delivered its selected preview. The edit profile now retains bounded selections across independent requests from the same OAuth account and client. | Verify revocation and client setup on each supported configuration. |
+| 2. Prove automatic edit return | Passed. The host returned the exact native PNG through the file parameter, and SunHive staged it and displayed both previews. | Check file-service origin and supported file behavior when qualifying more client configurations. |
+| 3. Approve, save and link | Passed. Terminal review authorized one distinct asset. Saved bytes and capture time were verified. SunHive resolved the original link after restart and retrieved both images inline. | Keep stale, duplicate and uncertain-write coverage. Native Immich stacking for this remote flow remains optional follow-up. |
+| 4. Verify and release | End-to-end client acceptance recorded for the pilot. | Run the focused Blacksmith check at the integrated revision. Update release setup instructions and obtain separate release approval. |
 
-### Parallel work and integration
+### Validation and integration
 
-- Start transport authorization, result staging, reviewed publication and acceptance design in separate workstreams. Keep the original identity, capture timestamp and expected digest explicit across boundaries.
-- Integrate milestones 1 and 2 against an isolated connected ChatGPT client using generated images. The local fixture can prove result handling. Native file return requires an observed host event with the actual output and no file picker.
-- Connect milestone 3 only after the result has been staged and the user has approved the exact bytes, capture time, link and destination. Review at execution time remains independent of OAuth and tool registration.
-- Follow the [inline round-trip verification](TESTING.md#inline-edit-round-trip) for verification. No production key or deployment is required. Run a single combined focused Blacksmith development check at the end. No CI on each PR, GitHub-hosted fallback, or complete suite before an authorized published release.
+- Run the [inline round-trip checks](TESTING.md#inline-edit-round-trip) with generated fixtures in a disposable library or an isolated, scoped test account. Record the source disclosure, native file return, approved publication and readback separately.
+- Keep source identity, capture timestamp and digest explicit through transport, staging and publication. Both disclosure and publication require trusted approval independently of OAuth and tool registration.
+- Run one combined focused Blacksmith development check for the integrated revision. Full suites run only for an authorized published release.
 
 ### Follow-up scope
 
@@ -326,10 +325,10 @@ Current comparisons use bounded thumbnails. Matching rendered bytes cannot estab
 
 The synthetic local provider remains disabled. No runtime model hosting, provider credentials, separate AI billing or OpenAI API calls are part of this milestone.
 
-- M16a takes the proven inline gallery path into MCP. Test source delivery, native editor access and automatic file return separately for each client. Start with M3 and M22.
+- M16a passed for the ChatGPT pilot through SunHive MCP. Qualify source delivery and automatic file return separately for each additional client.
 - M16b supports explicit user-selected file return and labels assisted workflows.
 - M16c validates returned bytes and supports repeated edits, multiple alternatives, imported files and multiple source photos.
-- M16d binds disclosure and save approvals separately. Publish through M13 with durable M12 lineage and verify both saved and original previews in the inline comparison.
+- M16d passed in the pilot. Separate disclosure and save reviews, M13 publication, durable M12 lineage and both persisted inline previews were verified.
 - M16e extends local adjustments, geometry, codecs, color profiles and print output. Test the exact 1920 × 1080 brightness and byte-budget example in the specification.
 - M16f evaluates client-native restoration, enlargement, colorization, object removal, background replacement, expansion and creative styles. Review face fidelity and artifacts.
 - M16g verifies denied consent, unsupported clients, expired files, cancellation, replay and changed originals.
