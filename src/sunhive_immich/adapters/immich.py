@@ -1,5 +1,6 @@
 """Explicit v4 read routes. The caller supplies an origin-bound transport."""
 
+from dataclasses import replace
 from datetime import datetime
 from pathlib import PurePosixPath
 from typing import Annotated, TypeVar
@@ -207,17 +208,22 @@ class Immich:
 
     async def access(self) -> Access:
         """Map only known v4 read scopes. Never infer access from account role."""
-        await self.check()
+        _, account = await self.account_access()
+        return replace(account, features=await self.features())
+
+    async def account_access(self) -> tuple[str, Access]:
+        """Verify the account and grants on the identity-only transport."""
+        version = await self.server_version()
         key = await self._get("api-keys/me", _Permissions)
         grants = frozenset(key.permissions)
         if key.id is None or not key.id.int or "all" in grants or "user.read" not in grants:
             raise Unavailable
         user = await self._authorized_user()
-        return Access(
+        return version, Access(
             user.id,
             user.isAdmin,
             frozenset(op for grant, op in READ_OPERATIONS.items() if grant in grants),
-            await self.features(),
+            frozenset(),
             (key.id, grants, str(key.updatedAt)),
         )
 
