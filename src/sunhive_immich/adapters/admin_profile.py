@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, ValidationError
 
 from sunhive_immich.domain.photos import Unavailable
 
@@ -19,6 +19,7 @@ class AdminSettings(BaseModel):
     allowed_hosts: frozenset[Annotated[str, Field(min_length=1, max_length=253)]] = Field(
         min_length=1, max_length=16
     )
+    local_users: StrictBool = False
     origin: str = "http://127.0.0.1:8767"
     port: StrictInt = Field(default=8767, ge=1024, le=65535)
 
@@ -47,6 +48,7 @@ class AdminSettings(BaseModel):
             or issuer.username is not None
             or issuer.query
             or issuer.fragment
+            or (settings.local_users and settings.issuer != f"https://{issuer.netloc}")
             or not settings.issuer.isascii()
             or any(char.isspace() for char in settings.issuer)
         ):

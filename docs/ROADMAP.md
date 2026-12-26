@@ -440,3 +440,15 @@ Use SQLite for local operation and a separately managed PostgreSQL database for 
 Queue long transfers, rendering, curation and reconciliation with owner quotas, leases, progress, cancellation, timeouts and cleanup. Separate credential-free image workers from authorized library access. Resume through a newly authenticated session. Never schedule a client-native AI conversation as a server job.
 
 **Exit criterion** — Prove bounded memory and disk use, fair scheduling, worker restart, stale lease recovery, revocation, cancellation and per-item outcomes. Distinguish submitted Immich jobs from verified completion.
+
+## Standalone issuer and additional MCP clients
+
+1. Adapt Hiveway's CIMD and public-client authorization behavior to the local
+   SQLite account store, with private user provisioning and explicit client links.
+2. Verify discovery, consent, token exchange, refresh and revocation with two
+   disposable users and different client registrations. Exercise the existing
+   library permission and reviewed-write boundaries in the focused check.
+3. Run one combined Blacksmith admin check. Before an operator-approved cutover,
+   connect ChatGPT and Claude separately to an isolated HTTPS deployment and check
+   that their callbacks and tool discovery complete. Reconnect clients when the
+   issuer changes and keep the previous deployment available for rollback.

@@ -61,13 +61,22 @@ class ManagedSettings(BaseModel):
     attachment_path_prefix: str | None = None
 
 
+class StandaloneSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    cimd_clients: frozenset[Identifier] = Field(default=frozenset(), max_length=16)
+    public_clients: dict[Identifier, frozenset[Identifier]] = Field(
+        default_factory=dict, max_length=16
+    )
+
+
 class RemoteSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     resource: str
     issuer: str
-    introspection_endpoint: str
-    introspection_client_id: Identifier
-    introspection_secret_file: Path
+    standalone: StandaloneSettings | None = None
+    introspection_endpoint: str | None = None
+    introspection_client_id: Identifier | None = None
+    introspection_secret_file: Path | None = None
     tls_cert_file: Path
     tls_key_file: Path
     port: StrictInt = Field(default=8766, ge=1024, le=65535)
@@ -81,8 +90,23 @@ class RemoteSettings(BaseModel):
             settings = cls.model_validate(tomllib.loads(data.decode()))
         except (ValidationError, ValueError):
             raise Unavailable from None
+        external = (
+            settings.introspection_endpoint,
+            settings.introspection_client_id,
+            settings.introspection_secret_file,
+        )
+        standalone = settings.standalone
         if (
-            (not settings.principals and settings.managed is None)
+            (
+                not all(external)
+                if standalone is None
+                else any(external)
+                or settings.managed is None
+                or bool(settings.principals)
+                or settings.resource != settings.issuer + "/mcp"
+                or not (standalone.cimd_clients or standalone.public_clients)
+            )
+            or (not settings.principals and settings.managed is None)
             or (
                 settings.managed is not None
                 and (
@@ -98,14 +122,14 @@ class RemoteSettings(BaseModel):
             != len(settings.principals)
             or any(x.groups and not x.writer for x in settings.principals)
             or any(
-                marker.strip() != marker or not marker.isprintable()
+                marker is not None and (marker.strip() != marker or not marker.isprintable())
                 for marker in (
                     settings.introspection_client_id,
                     *(key for x in settings.principals for key in (x.subject, x.client_id)),
                 )
             )
             or not all(
-                path.is_absolute()
+                path is None or path.is_absolute()
                 for path in (
                     settings.introspection_secret_file,
                     settings.tls_cert_file,

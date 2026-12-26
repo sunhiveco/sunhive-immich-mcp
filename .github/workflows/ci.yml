@@ -58,7 +58,7 @@ jobs:
             transport) set -- tests/test_{http,stdio}.py ;;
             inline-edit) set -- tests/test_{remote_http,client_edits,host_attachments,remote_transfers,operations,restricted,stdio}.py ;;
             preview) set -- tests/test_{remote_http,client_edits,host_attachments,remote_transfers,archive,operations,restricted,pilot,render,stdio}.py ;;
-            admin) set -- tests/test_{accounts,admin_http,remote_http,writer,collections,metadata,operations,client_edits,remote_transfers,restricted,stdio}.py ;;
+            admin) set -- tests/test_{oauth,accounts,admin_http,remote_http,writer,collections,metadata,operations,client_edits,remote_transfers,restricted,stdio}.py ;;
             *) exit 2 ;;
           esac
           uv run --frozen pytest -q tests/test_architecture.py "$@"

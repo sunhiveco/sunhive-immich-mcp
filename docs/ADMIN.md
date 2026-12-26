@@ -53,3 +53,56 @@ Neither the operator login nor the Immich API key is entered in the MCP client. 
 ## Backup and rotation
 
 Stop both SunHive processes for a consistent backup of the private SQLite account database and key directory. Protect version workspaces and their receipts separately. A retired key is not used by a loaded binding. Revoke it in Immich once the replacement works and retain or retire its old file according to the backup plan. The activity panel shows configuration changes. For an interrupted request, check the resulting state before retrying. [Recovery guide](RECOVERY.md)
+
+## Local sign-in and CIMD
+
+To run the standalone issuer, set `local_users = true` in the private admin
+configuration. Use the public HTTPS origin as `issuer`, with no path or trailing
+slash. Create a user in **MCP users**, verify their Immich key in **Connections**,
+then link the local user to that connection for each exact OAuth client ID.
+The same user can link ChatGPT and Claude to the same Immich account. Another
+user cannot link to that connection. Empty optional capabilities allow browsing
+only. Disabling a user or link takes effect on the next request. Restart the
+MCP listener to load newly enabled links or rotated Immich keys.
+
+A standalone remote profile uses the same issuer and the existing `[managed]`
+configuration. It has no introspection settings. For example, with illustrative
+local paths and an example HTTPS origin:
+
+```toml
+resource = "https://mcp.example.test/mcp"
+issuer = "https://mcp.example.test"
+tls_cert_file = "/private/tls/certificate.pem"
+tls_key_file = "/private/tls/key.pem"
+
+[standalone]
+cimd_clients = [
+  "https://chatgpt.com/oauth/client.json",
+  "https://claude.ai/oauth/mcp-oauth-client-metadata",
+]
+
+[standalone.public_clients]
+example-client = ["https://assistant.example.test/oauth/callback"]
+
+[managed]
+admin_config = "/private/admin.toml"
+workspace = "/private/workspace"
+renderer_image = "sha256:REPLACE_WITH_APPROVED_RENDERER_DIGEST"
+```
+
+Route the issuer discovery URL, `/oauth/authorize`, `/oauth/token` and
+`/oauth/revoke` to the same HTTPS listener as `/mcp`. The admin console retains
+its private listener. The managed listener still requires an operator terminal
+for reviewed writes. Configure each trusted client's exact metadata URL under
+`cimd_clients`, restart the listener and choose CIMD in the client. Confirm that
+the client advertises public OAuth with PKCE S256 and sends the canonical MCP
+resource. Use the [ChatGPT authentication guide](https://developers.openai.com/plugins/build/auth)
+or [Claude connector authentication guide](https://claude.com/docs/connectors/building/authentication)
+to identify the current client and callback. Registered native callbacks on
+loopback can vary the port. The hostname, path and query must match the document.
+Other browser callbacks match the registered URL exactly.
+
+The authorization database lives alongside the account database. Grant and
+token records belong to one issuer. For an isolated trial or a migration to a
+new issuer, use a new private account directory and create fresh links. Keep
+the previous deployment and store available until client reconnection is verified.
