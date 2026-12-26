@@ -2,7 +2,7 @@
 
 import tomllib
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, ValidationError
@@ -21,6 +21,7 @@ class AdminSettings(BaseModel):
     )
     local_users: StrictBool = False
     origin: str = "http://127.0.0.1:8767"
+    path_prefix: Literal["", "/admin"] = ""
     port: StrictInt = Field(default=8767, ge=1024, le=65535)
 
     @classmethod
@@ -53,7 +54,7 @@ class AdminSettings(BaseModel):
             or any(char.isspace() for char in settings.issuer)
         ):
             raise Unavailable
-        if (
+        if (settings.path_prefix and not settings.origin.startswith("https://")) or (
             settings.origin.startswith("http://")
             and settings.origin != f"http://127.0.0.1:{settings.port}"
         ):

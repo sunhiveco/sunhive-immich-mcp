@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.applications import Starlette
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp
@@ -28,6 +28,15 @@ from sunhive_immich.domain.photos import Unavailable
 _COOKIE = "sunhive_admin"
 _SESSION_SECONDS = 900
 _MAX_BODY = 8192
+_SECURITY_HEADERS = {
+    "Cache-Control": "no-store",
+    "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": (
+        "default-src 'self'; object-src 'none'; frame-ancestors 'none'; "
+        "base-uri 'none'; form-action 'self'; worker-src 'none'"
+    ),
+}
 _Secret = Annotated[str, Field(min_length=1, max_length=4096, repr=False)]
 _Host = Annotated[str, Field(min_length=1, max_length=260)]
 _Capability = Literal["edit", "albums", "assets", "metadata"]
@@ -121,23 +130,33 @@ async def _payload[T: _Body](request: Request, model: type[T]) -> T:
 
 
 def admin_app(
-    accounts: Accounts, origin: str, password: str, dist: Path, *, users: LocalUsers | None = None
+    accounts: Accounts,
+    origin: str,
+    password: str,
+    dist: Path,
+    *,
+    users: LocalUsers | None = None,
+    path_prefix: Literal["", "/admin"] = "",
 ) -> ASGIApp:
     parsed = urlsplit(origin)
     secure = parsed.scheme == "https"
     if (
         len(password) < 24
+        or (path_prefix and (path_prefix != "/admin" or not secure))
         or parsed.username is not None
         or not parsed.hostname
         or origin != f"{parsed.scheme}://{parsed.netloc}"
         or (not secure and (parsed.scheme != "http" or parsed.hostname != "127.0.0.1"))
     ):
         raise Unavailable
+    cookie = "__Secure-" + _COOKIE if secure else _COOKIE
+    home = path_prefix + "/"
+    session_path = path_prefix + "/api/session"
     sessions: dict[str, tuple[str, float]] = {}
     attempts: deque[float] = deque(maxlen=12)
 
     def session(request: Request) -> str | None:
-        token = request.cookies.get(_COOKIE, "")
+        token = request.cookies.get(cookie, "")
         entry = sessions.get(token)
         if entry is None:
             return None
@@ -153,9 +172,11 @@ def admin_app(
                 {"authenticated": True, "csrf": csrf} if csrf else {"authenticated": False}
             )
         if request.method == "DELETE":
-            sessions.pop(request.cookies.get(_COOKIE, ""), None)
+            sessions.pop(request.cookies.get(cookie, ""), None)
             response = JSONResponse({"authenticated": False})
-            response.delete_cookie(_COOKIE, secure=secure, httponly=True, samesite="strict")
+            response.delete_cookie(
+                cookie, path=home, secure=secure, httponly=True, samesite="strict"
+            )
             return response
         now = monotonic()
         while attempts and attempts[0] <= now - 60:
@@ -167,7 +188,7 @@ def admin_app(
         if not compare_digest(entered.password.encode(), password.encode()):
             return JSONResponse({"error": "Sign-in failed."}, status_code=401)
         attempts.clear()
-        sessions.pop(request.cookies.get(_COOKIE, ""), None)
+        sessions.pop(request.cookies.get(cookie, ""), None)
         for expired, (_, deadline) in tuple(sessions.items()):
             if deadline <= now:
                 del sessions[expired]
@@ -177,8 +198,9 @@ def admin_app(
         sessions[token] = (csrf, now + _SESSION_SECONDS)
         response = JSONResponse({"authenticated": True, "csrf": csrf})
         response.set_cookie(
-            _COOKIE,
+            cookie,
             token,
+            path=home,
             max_age=_SESSION_SECONDS,
             secure=secure,
             httponly=True,
@@ -254,35 +276,49 @@ def admin_app(
     async def page(_: Request) -> Response:
         return FileResponse(dist / "index.html")
 
+    async def canonical_page(_: Request) -> Response:
+        return RedirectResponse(home, status_code=308)
+
     app = Starlette(
         routes=[
-            Route("/api/session", session_route, methods=["GET", "POST", "DELETE"]),
-            Route("/api/accounts", snapshot),
-            Route("/api/users", add_user, methods=["POST"]),
-            Route("/api/users/{id:uuid}/disable", disable_user, methods=["POST"]),
-            Route("/api/connections/test", test_connection, methods=["POST"]),
-            Route("/api/connections", add_connection, methods=["POST"]),
-            Route("/api/connections/{id:uuid}/rotate", rotate, methods=["POST"]),
-            Route("/api/connections/{id:uuid}/disable", disable_connection, methods=["POST"]),
-            Route("/api/links", add_link, methods=["POST"]),
-            Route("/api/links/{id:uuid}/disable", disable_link, methods=["POST"]),
-            Mount("/assets", app=StaticFiles(directory=dist / "assets")),
-            Route("/", page),
+            Route(session_path, session_route, methods=["GET", "POST", "DELETE"]),
+            Route(path_prefix + "/api/accounts", snapshot),
+            Route(path_prefix + "/api/users", add_user, methods=["POST"]),
+            Route(path_prefix + "/api/users/{id:uuid}/disable", disable_user, methods=["POST"]),
+            Route(path_prefix + "/api/connections/test", test_connection, methods=["POST"]),
+            Route(path_prefix + "/api/connections", add_connection, methods=["POST"]),
+            Route(path_prefix + "/api/connections/{id:uuid}/rotate", rotate, methods=["POST"]),
+            Route(
+                path_prefix + "/api/connections/{id:uuid}/disable",
+                disable_connection,
+                methods=["POST"],
+            ),
+            Route(path_prefix + "/api/links", add_link, methods=["POST"]),
+            Route(path_prefix + "/api/links/{id:uuid}/disable", disable_link, methods=["POST"]),
+            Mount(path_prefix + "/assets", app=StaticFiles(directory=dist / "assets")),
+            Route(home, page),
+            *([Route(path_prefix, canonical_page)] if path_prefix else []),
         ]
     )
     app.router.redirect_slashes = False
 
     async def protect(request: Request, call_next: RequestResponseEndpoint) -> Response:
         if request.headers.getlist("host") != [parsed.netloc]:
-            return Response(status_code=400)
-        path = request.url.path
+            return Response(status_code=400, headers=_SECURITY_HEADERS)
+        path = request.scope["path"]
+        if path != path_prefix and not path.startswith(home):
+            return Response(status_code=404, headers=_SECURITY_HEADERS)
         csrf = session(request)
         mutating = request.method not in {"GET", "HEAD"}
-        login = path == "/api/session" and request.method == "POST"
+        login = path == session_path and request.method == "POST"
         if mutating and request.headers.getlist("origin") != [origin]:
-            return JSONResponse({"error": "Request origin rejected."}, status_code=403)
-        if path.startswith("/api/") and path != "/api/session" and csrf is None:
-            return JSONResponse({"error": "Sign in to continue."}, status_code=401)
+            return JSONResponse(
+                {"error": "Request origin rejected."}, status_code=403, headers=_SECURITY_HEADERS
+            )
+        if path.startswith(home + "api/") and path != session_path and csrf is None:
+            return JSONResponse(
+                {"error": "Sign in to continue."}, status_code=401, headers=_SECURITY_HEADERS
+            )
         if (
             mutating
             and not login
@@ -293,19 +329,18 @@ def admin_app(
                 )
             )
         ):
-            return JSONResponse({"error": "Session verification failed."}, status_code=403)
+            return JSONResponse(
+                {"error": "Session verification failed."},
+                status_code=403,
+                headers=_SECURITY_HEADERS,
+            )
         try:
             response = await call_next(request)
         except (Unavailable, ValueError, ValidationError):
             response = JSONResponse(
                 {"error": "The request could not be verified or completed."}, status_code=400
             )
-        response.headers["Cache-Control"] = "no-store"
-        response.headers["Referrer-Policy"] = "no-referrer"
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
-        )
+        response.headers.update(_SECURITY_HEADERS)
         return response
 
     app.add_middleware(BaseHTTPMiddleware, dispatch=protect)

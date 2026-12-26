@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "check": "tsc --noEmit",
-    "build": "npm run check && vite build"
+    "build": "npm run check && vite build --base ./"
   },
   "dependencies": {
     "react": "^19.2.0",

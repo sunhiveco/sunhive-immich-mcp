@@ -61,7 +61,7 @@ export function createApi(csrf?: string): Api {
     if (body !== undefined) headers["Content-Type"] = "application/json";
     let response: Response;
     try {
-      response = await fetch("/api" + path, {
+      response = await fetch("./api" + path, {
         method,
         headers,
         credentials: "same-origin",
