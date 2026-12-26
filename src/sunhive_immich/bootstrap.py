@@ -548,7 +548,6 @@ async def writer_server(
         attachment = HostAttachments(policy.attachment_host, policy.attachment_path_prefix)
     if edit_only and (
         (remote_edits and (attachment is None or not can_upload or exports is None))
-        or (not remote_edits and not remote_groups)
         or policy.archive_search
         or policy.hidden_search
         or policy.full_folders
