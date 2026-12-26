@@ -223,3 +223,25 @@ def test_writer_denies_incomplete_transfer_settings(extra):
     config = f'host="photos.example.invalid"\nowner="{OWNER}"\nkey_file="/private/key"\n[writer]\nowned_library=true\nactions=["favorite"]\nrenderer_image="sha256:{"a" * 64}"\n{extra}\n'
     with pytest.raises(Unavailable):
         WriterProfile.parse(config.encode())
+
+
+def test_read_only_remote_link_exposes_only_browsing_tools():
+    async def scenario():
+        account = Account(admin=False)
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(account.handle), base_url="https://demo.invalid/api/"
+        ) as client:
+            app = await writer_server(
+                client, profile(False), account, edit_only=True, remote_edits=False
+            )
+            async with create_connected_server_and_client_session(app) as session:
+                assert {tool.name for tool in (await session.list_tools()).tools} == {
+                    "search_photos",
+                    "asset_lookup",
+                    "asset_preview",
+                    "asset_previews",
+                    "asset_contact_sheet",
+                }
+        assert not account.writes
+
+    asyncio.run(scenario())
