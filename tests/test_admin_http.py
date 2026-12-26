@@ -8,14 +8,16 @@ from starlette.responses import JSONResponse
 
 from sunhive_immich.adapters.account_secrets import AccountSecrets
 from sunhive_immich.adapters.admin_http import admin_app
+from sunhive_immich.adapters.admin_profile import AdminSettings
 from sunhive_immich.adapters.database.sqlite.accounts import AccountRepository
 from sunhive_immich.adapters.remote_http import (
     ProtectedResource,
     VerifiedAccess,
     protected_resource_app,
 )
+from sunhive_immich.adapters.restricted import _BoundTransport, https_client
 from sunhive_immich.application.accounts import Accounts
-from sunhive_immich.bootstrap import remote_check
+from sunhive_immich.bootstrap import configured_accounts, remote_check
 from sunhive_immich.domain.accounts import AccountBinding, VerifiedAccount
 from sunhive_immich.domain.photos import Unavailable
 
@@ -34,6 +36,45 @@ def accounts_for(root: Path) -> Accounts:
         return VerifiedAccount(_OWNER, frozenset({"user.read"}), "4.0.0")
 
     return Accounts(AccountRepository(root), AccountSecrets(root), verify)
+
+
+def test_configured_account_preflight_uses_only_identity_routes(tmp_path, monkeypatch):
+    routes = []
+    key_id = uuid4()
+    grants = {"asset.read", "asset.view", "album.read", "user.read", "asset.update"}
+
+    def fixture(request):
+        routes.append(request.url.path)
+        if request.url.path == "/api/server/version":
+            assert "x-api-key" not in request.headers
+            return httpx.Response(200, json={"major": 4, "minor": 0, "patch": 0})
+        assert request.headers["x-api-key"] == _KEY
+        if request.url.path == "/api/api-keys/me":
+            return httpx.Response(200, json={"id": str(key_id), "permissions": sorted(grants)})
+        assert request.url.path == "/api/users/me"
+        return httpx.Response(200, json={"id": str(_OWNER), "isAdmin": False})
+
+    def client(host, token):
+        instance = https_client(host, token)
+        transport = instance._transport
+        assert isinstance(transport, _BoundTransport)
+        transport._inner = httpx.MockTransport(fixture)
+        return instance
+
+    monkeypatch.setattr("sunhive_immich.bootstrap.https_client", client)
+    tmp_path.chmod(0o700)
+    accounts, _ = configured_accounts(
+        AdminSettings(
+            accounts_directory=tmp_path,
+            issuer="https://issuer.example.invalid",
+            password_file=tmp_path / "password",
+            web_directory=tmp_path / "dist",
+            allowed_hosts=frozenset({_HOST}),
+        )
+    )
+    verified = asyncio.run(accounts.test_connection(_HOST, _KEY))
+    assert verified == VerifiedAccount(_OWNER, frozenset(grants), "4.0.0")
+    assert routes == ["/api/server/version", "/api/api-keys/me", "/api/users/me"]
 
 
 def test_operator_setup_requires_origin_session_and_csrf(tmp_path):

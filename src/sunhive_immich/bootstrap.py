@@ -100,9 +100,7 @@ def configured_accounts(config: AdminSettings) -> tuple[Accounts, AccountSecrets
             raise Unavailable
         try:
             async with https_client(host, key) as client:
-                library = Immich(client)
-                version = await library.server_version()
-                access = await library.access()
+                version, access = await Immich(client).account_access()
         except httpx.HTTPError:
             raise Unavailable from None
         if not PILOT <= access.revision[1]:
