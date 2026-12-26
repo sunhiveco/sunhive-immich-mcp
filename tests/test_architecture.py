@@ -17,6 +17,7 @@ ALLOWED = {
 }
 # Explicit internal implementation edges. No other adapter may wire providers.
 INTERNAL = {
+    "account_secrets": {"credentials"},
     "url_import": {"restricted"},
     "immich": {"v4_search", "v4.http"},
     "archive": {"database.sqlite.archive"},
@@ -37,6 +38,7 @@ INTERNAL = {
     "database.sqlite.staging": {"database.sqlite._location"},
     "database.sqlite.link_receipts": {"database.sqlite._location"},
     "database.sqlite.version_lineage": {"database.sqlite._location"},
+    "database.sqlite.accounts": {"database.sqlite._location"},
     "v4.reports": {"v4.api", "v4_search"},
     "report_tools": {"mcp.schemas"},
 }

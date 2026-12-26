@@ -9,6 +9,7 @@ import httpx
 
 from sunhive_immich.adapters.v4.http import IMAGES, JSON, response_bytes
 from sunhive_immich.domain.access import Access
+from sunhive_immich.domain.operations import Refused
 from sunhive_immich.domain.photos import Unavailable
 
 
@@ -21,6 +22,7 @@ class Api:
         expected: Access,
         *,
         allow_admin: bool = False,
+        authorize_management: Callable[[], Awaitable[None]] | None = None,
     ):
         if (
             expected.owner != owner
@@ -34,6 +36,15 @@ class Api:
         self._access = access
         self._expected = expected
         self._revoked = False
+        self._authorize_management = authorize_management
+
+    async def authorize_management(self) -> None:
+        """Recheck the remote grant at the reviewed album/metadata dispatch boundary."""
+        if self._authorize_management is not None:
+            try:
+                await self._authorize_management()
+            except Unavailable:
+                raise Refused from None
 
     @property
     def admin(self) -> bool:

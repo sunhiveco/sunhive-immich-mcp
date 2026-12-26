@@ -8,6 +8,7 @@ SunHive Immich MCP is a self-hosted Python MCP server for browsing photos and ap
 | Scoped Immich browsing over stdio | Verify identity and configure an explicit photo scope in the [local pilot guide](docs/PILOT.md). |
 | Reviewed Immich operations over stdio | Use a dedicated test account and the [terminal-reviewed writer guide](docs/WRITER.md). |
 | ChatGPT native editing and reviewed save | Run the [opt-in OAuth pilot](docs/REMOTE_EDIT.md) with a separate HTTPS endpoint and a disposable Immich library. |
+| Private connection and user management | Build the [admin console](docs/ADMIN.md) to link OAuth identities and enable reviewed remote album, asset and metadata tools. |
 
 ## Try the demo
 

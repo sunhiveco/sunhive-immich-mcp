@@ -281,6 +281,7 @@ class Collections(Directory):
         self._prepared.set(None)
         if prepared is None or prepared.intent != intent:
             raise Refused
+        await self._api.authorize_management()
         try:
             if intent.action.startswith("share_"):
                 return await self._share(intent)
