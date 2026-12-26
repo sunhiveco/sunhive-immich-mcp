@@ -21,11 +21,13 @@ from sunhive_immich.adapters.admin_http import admin_app
 from sunhive_immich.adapters.admin_profile import AdminSettings
 from sunhive_immich.adapters.archive import LocalArchive
 from sunhive_immich.adapters.catalog_tools import register_catalog
+from sunhive_immich.adapters.cimd import ClientDirectory
 from sunhive_immich.adapters.client_edit_tools import register_client_edits
 from sunhive_immich.adapters.credentials import read_private, read_secret
 from sunhive_immich.adapters.curation import register_curation
 from sunhive_immich.adapters.database.sqlite.accounts import AccountRepository
 from sunhive_immich.adapters.database.sqlite.link_receipts import LinkReceipts
+from sunhive_immich.adapters.database.sqlite.oauth import SQLiteOAuth
 from sunhive_immich.adapters.database.sqlite.staging import UploadJournal
 from sunhive_immich.adapters.database.sqlite.version_lineage import VersionLineage
 from sunhive_immich.adapters.demo import Demo
@@ -34,6 +36,7 @@ from sunhive_immich.adapters.http_server import run_http
 from sunhive_immich.adapters.immich import PILOT, Immich
 from sunhive_immich.adapters.insights_tools import register_insights
 from sunhive_immich.adapters.mcp_server import Bounded, identity_server, server
+from sunhive_immich.adapters.oauth_http import local_verifier, standalone_oauth_app
 from sunhive_immich.adapters.organization import (
     TerminalReviewer,
     register_operations,
@@ -45,6 +48,7 @@ from sunhive_immich.adapters.remote_http import (
     Introspection,
     ProtectedResource,
     VerificationUnavailable,
+    VerifyAccess,
     linked_browse_app,
     recheck_request_access,
 )
@@ -63,6 +67,13 @@ from sunhive_immich.adapters.workbench import register_workbench
 from sunhive_immich.application.accounts import Accounts
 from sunhive_immich.application.browse import Browse
 from sunhive_immich.application.client_gallery import ClientGallery
+from sunhive_immich.application.oauth import (
+    EDIT_SCOPES,
+    MANAGE_SCOPE,
+    READ_SCOPE,
+    LocalUsers,
+    OAuth,
+)
 from sunhive_immich.application.operations import Operations
 from sunhive_immich.application.organization import Organization
 from sunhive_immich.application.processing import Processor
@@ -78,9 +89,6 @@ from sunhive_immich.domain.client_edits import ClientEditSource
 from sunhive_immich.domain.operations import Actor, Refused
 from sunhive_immich.domain.photos import Scope, Unavailable
 from sunhive_immich.ports.operations import Reviewer
-
-_EDIT_SCOPES = frozenset({"photo.edit", "photo.publish"})
-_MANAGE_SCOPE = frozenset({"photo.manage"})
 
 
 def configured_accounts(config: AdminSettings) -> tuple[Accounts, AccountSecrets]:
@@ -110,8 +118,19 @@ def configured_accounts(config: AdminSettings) -> tuple[Accounts, AccountSecrets
 async def run_admin(config: Path) -> None:
     settings = AdminSettings.parse(read_private(config))
     accounts, _ = await asyncio.to_thread(configured_accounts, settings)
+    users = (
+        LocalUsers(
+            await asyncio.to_thread(SQLiteOAuth, settings.accounts_directory, settings.issuer)
+        )
+        if settings.local_users
+        else None
+    )
     application = admin_app(
-        accounts, settings.origin, read_secret(settings.password_file), settings.web_directory
+        accounts,
+        settings.origin,
+        read_secret(settings.password_file),
+        settings.web_directory,
+        users=users,
     )
     await uvicorn.Server(
         uvicorn.Config(
@@ -159,14 +178,12 @@ def managed_workspace(root: Path, connection: UUID) -> Path:
 async def managed_writers(
     stack: AsyncExitStack,
     settings: ManagedSettings,
-    issuer: str,
+    admin_settings: AdminSettings,
+    accounts: Accounts,
+    secrets: AccountSecrets,
     occupied: set[tuple[str, str]],
     destinations: set[tuple[str | None, int | None, UUID]],
 ) -> dict[tuple[str, str], FastMCP]:
-    admin_settings = AdminSettings.parse(read_private(settings.admin_config))
-    if admin_settings.issuer != issuer:
-        raise Unavailable
-    accounts, secrets = await asyncio.to_thread(configured_accounts, admin_settings)
     snapshot = await accounts.snapshot()
     connections = {value.id: value for value in snapshot.connections if value.enabled}
     apps: dict[tuple[str, str], FastMCP] = {}
@@ -183,7 +200,6 @@ async def managed_writers(
             or len(occupied) + len(apps) >= MAX_REMOTE_PRINCIPALS
         ):
             raise Unavailable
-        destinations.add(destination)
         binding = AccountBinding(connection, link)
         await accounts.require_binding(binding)
         edits = "edit" in link.capabilities
@@ -220,8 +236,8 @@ async def managed_writers(
             remote_edits=edits,
             remote_groups=groups,
             authorize_request=remote_check(accounts=accounts, binding=binding),
-            authorize_edit=remote_check(_EDIT_SCOPES, accounts, binding) if edits else None,
-            authorize_manage=remote_check(_MANAGE_SCOPE, accounts, binding) if groups else None,
+            authorize_edit=remote_check(EDIT_SCOPES, accounts, binding) if edits else None,
+            authorize_manage=remote_check(MANAGE_SCOPE, accounts, binding) if groups else None,
         )
     return apps
 
@@ -313,16 +329,16 @@ async def remote_server(config: Path) -> None:
     ) and not sys.stdin.isatty():
         raise Unavailable
     extra = (
-        _EDIT_SCOPES
+        EDIT_SCOPES
         if settings.managed is not None or any(p.writer for p in settings.principals)
         else frozenset()
     )
     if settings.managed is not None or any(principal.groups for principal in settings.principals):
-        extra |= _MANAGE_SCOPE
+        extra |= MANAGE_SCOPE
     resource = ProtectedResource(
         settings.resource,
         settings.issuer,
-        "photo.read",
+        READ_SCOPE,
         settings.allowed_origins,
         extra,
     )
@@ -337,17 +353,54 @@ async def remote_server(config: Path) -> None:
     ):
         raise Unavailable
 
+    admin_settings: AdminSettings | None = None
+    managed_accounts: tuple[Accounts, AccountSecrets] | None = None
+    if settings.managed is not None:
+        admin_settings = AdminSettings.parse(read_private(settings.managed.admin_config))
+        if admin_settings.issuer != settings.issuer:
+            raise Unavailable
+        managed_accounts = await asyncio.to_thread(configured_accounts, admin_settings)
+
     async with AsyncExitStack() as stack:
-        identity_client = await stack.enter_async_context(
-            httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=5)
-        )
-        verifier = Introspection(
-            identity_client,
-            settings.introspection_endpoint,
-            resource,
-            settings.introspection_client_id,
-            read_secret(settings.introspection_secret_file),
-        )
+        verifier: VerifyAccess
+        oauth: OAuth | None = None
+        clients: ClientDirectory | None = None
+        if settings.standalone is not None:
+            if admin_settings is None or not admin_settings.local_users or managed_accounts is None:
+                raise Unavailable
+            clients = ClientDirectory(
+                settings.standalone.cimd_clients, settings.standalone.public_clients
+            )
+            database = await asyncio.to_thread(
+                SQLiteOAuth, admin_settings.accounts_directory, settings.issuer
+            )
+            local_oauth = OAuth(
+                database,
+                LocalUsers(database),
+                managed_accounts[0].binding,
+                settings.resource,
+                database.access_seconds,
+            )
+            oauth = local_oauth
+
+            verifier = local_verifier(resource.issuer, local_oauth, clients)
+        else:
+            if (
+                settings.introspection_endpoint is None
+                or settings.introspection_client_id is None
+                or settings.introspection_secret_file is None
+            ):
+                raise Unavailable
+            identity_client = await stack.enter_async_context(
+                httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=5)
+            )
+            verifier = Introspection(
+                identity_client,
+                settings.introspection_endpoint,
+                resource,
+                settings.introspection_client_id,
+                read_secret(settings.introspection_secret_file),
+            )
         linked: dict[tuple[str, str], FastMCP] = {}
         required_scopes: dict[tuple[str, str], frozenset[str]] = {}
 
@@ -362,9 +415,9 @@ async def remote_server(config: Path) -> None:
                     edit_only=True,
                     remote_groups=principal.groups,
                     authorize_request=remote_check(),
-                    authorize_manage=remote_check(_MANAGE_SCOPE) if principal.groups else None,
+                    authorize_manage=remote_check(MANAGE_SCOPE) if principal.groups else None,
                 )
-                required_scopes[key] = _EDIT_SCOPES
+                required_scopes[key] = EDIT_SCOPES
             else:
                 policy = profile.photos
                 if policy is None or profile.allow_admin or profile.allowed_tools is not None:
@@ -381,10 +434,15 @@ async def remote_server(config: Path) -> None:
                 )
                 app = server(browse)
             linked[key] = app
-        if settings.managed is not None:
+        if settings.managed is not None and admin_settings is not None and managed_accounts:
             linked.update(
                 await managed_writers(
-                    stack, settings.managed, settings.issuer, set(linked), destinations
+                    stack,
+                    settings.managed,
+                    admin_settings,
+                    *managed_accounts,
+                    set(linked),
+                    destinations,
                 )
             )
         apps: dict[tuple[str, str], ASGIApp] = {}
@@ -401,6 +459,8 @@ async def remote_server(config: Path) -> None:
             apps[key] = app.streamable_http_app()
             await stack.enter_async_context(app.session_manager.run())
         guarded = linked_browse_app(resource, verifier, apps, required_scopes=required_scopes)
+        if oauth is not None and clients is not None:
+            guarded = standalone_oauth_app(resource.issuer, oauth, clients, guarded)
         listener = uvicorn.Config(
             guarded,
             host="127.0.0.1",

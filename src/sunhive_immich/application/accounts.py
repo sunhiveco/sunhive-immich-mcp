@@ -112,7 +112,7 @@ class Accounts:
     ) -> AccountLink:
         _text(subject, 512)
         _text(client_id, 512)
-        if not capabilities or not capabilities <= MANAGED_CAPABILITIES:
+        if not capabilities <= MANAGED_CAPABILITIES:
             raise Unavailable
         return await asyncio.to_thread(
             self._repository.add_link, subject, client_id, connection_id, capabilities
@@ -120,6 +120,9 @@ class Accounts:
 
     async def disable_link(self, uid: UUID) -> None:
         await asyncio.to_thread(self._repository.disable_link, uid)
+
+    async def binding(self, subject: str, client_id: str) -> AccountBinding | None:
+        return await asyncio.to_thread(self._repository.binding, subject, client_id)
 
     async def require_binding(self, binding: AccountBinding) -> None:
         await asyncio.to_thread(self._repository.require_binding, binding)

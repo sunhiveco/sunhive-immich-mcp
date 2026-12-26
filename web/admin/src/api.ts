@@ -33,7 +33,14 @@ export interface Activity {
   at: string;
 }
 
+export interface LocalUser {
+  subject: string;
+  username: string;
+  enabled: boolean;
+}
+
 export interface Accounts {
+  users?: LocalUser[];
   connections: Connection[];
   links: Link[];
   activity: Activity[];

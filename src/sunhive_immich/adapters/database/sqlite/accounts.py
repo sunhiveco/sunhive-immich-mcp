@@ -34,7 +34,7 @@ _SCHEMA = (
         enabled INTEGER NOT NULL CHECK(enabled IN (0, 1)), revision INTEGER NOT NULL,
         UNIQUE(subject, client_id)
     )""",
-    """CREATE UNIQUE INDEX active_connection_link ON links(connection_id) WHERE enabled=1""",
+    """CREATE INDEX active_connection_link ON links(connection_id) WHERE enabled=1""",
     """CREATE TABLE audit (
         id INTEGER PRIMARY KEY, action TEXT NOT NULL, target TEXT NOT NULL, at TEXT NOT NULL
     )""",
@@ -89,8 +89,14 @@ class AccountRepository:
             if version == 0:
                 for statement in _SCHEMA:
                     db.execute(statement)
-                db.execute("PRAGMA user_version=1")
-            elif version != 1:
+                db.execute("PRAGMA user_version=2")
+            elif version == 1:
+                db.execute("DROP INDEX active_connection_link")
+                db.execute(
+                    "CREATE INDEX active_connection_link ON links(connection_id) WHERE enabled=1"
+                )
+                db.execute("PRAGMA user_version=2")
+            elif version != 2:
                 raise Unavailable
             if issuer is not None:
                 db.execute("INSERT OR IGNORE INTO account_issuer VALUES (1, ?)", (issuer,))
@@ -198,6 +204,11 @@ class AccountRepository:
         with self._transaction(write=True) as db:
             if not _get_connection(db, connection).enabled:
                 raise Unavailable
+            if db.execute(
+                "SELECT 1 FROM links WHERE connection_id=? AND enabled=1 AND subject<>?",
+                (str(connection), subject),
+            ).fetchone():
+                raise Unavailable
             if (
                 db.execute("SELECT count(*) FROM links WHERE enabled=1").fetchone()[0]
                 >= MAX_REMOTE_PRINCIPALS
@@ -233,6 +244,18 @@ class AccountRepository:
             if changed.rowcount != 1:
                 raise Unavailable
             _audit(db, "link_disabled", uid)
+
+    def binding(self, subject: str, client_id: str) -> AccountBinding | None:
+        with self._transaction() as db:
+            row = db.execute(
+                """SELECT l.* FROM links l JOIN connections c ON c.id=l.connection_id
+                   WHERE l.subject=? AND l.client_id=? AND l.enabled=1 AND c.enabled=1""",
+                (subject, client_id),
+            ).fetchone()
+            if row is None:
+                return None
+            link = _link_record(row)
+            return AccountBinding(_get_connection(db, link.connection_id), link)
 
     def require_binding(self, binding: AccountBinding) -> None:
         with self._transaction() as db:

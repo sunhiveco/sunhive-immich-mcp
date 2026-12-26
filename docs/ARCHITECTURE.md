@@ -63,3 +63,17 @@ The [architecture checks](../tests/test_architecture.py) enforce static dependen
 The report protocol in `ports/reports.py` defines group membership, typed private details and statistics. The v4 implementation owns response validation and reuses search translation. The application checks current selection access before releasing members. MCP registration owns optional exposure. Search and report continuations share query validation and page traversal. They maintain independent session limits. The worker uses the same bounded decoder for grids and exports.
 
 Catalog reads, event discovery and collection mutations share a v4 directory reader. Reversible metadata uses the operation engine's existing plan invalidation, expiry, approval and undo checks. The upload journal, receipt repository and version archive share private SQLite location validation. Only database adapters own SQL. Public URL import has an isolated credential-free transport and shares host syntax validation with the Immich transport.
+
+## Standalone issuer
+
+`domain/oauth.py` owns the client and grant records and redirect matching.
+`ports/oauth.py` defines atomic code, grant and local-user operations.
+`application/oauth.py` signs users in and binds their consent to the current
+account link revision and scopes. `adapters/database/sqlite/oauth.py` owns the
+issuer's schema and grant transitions. `adapters/oauth_http.py` serves the OAuth
+protocol and reuses the existing MCP verifier contract. `adapters/cimd.py`
+resolves operator-approved client documents through the same private,
+address-pinned transport used for remote image downloads. Bootstrap composes
+the admin and MCP processes with these components. Both processes use the same
+private user store. MCP tools use the associated Immich key and repeat the
+existing per-operation authorization checks.

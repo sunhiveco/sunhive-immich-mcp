@@ -20,7 +20,9 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp
 
 from sunhive_immich.application.accounts import Accounts
+from sunhive_immich.application.oauth import LocalUsers
 from sunhive_immich.domain.accounts import AccountLink, Connection, VerifiedAccount
+from sunhive_immich.domain.oauth import LocalUser
 from sunhive_immich.domain.photos import Unavailable
 
 _COOKIE = "sunhive_admin"
@@ -37,6 +39,11 @@ class _Body(BaseModel):
 
 class _Login(_Body):
     password: _Secret
+
+
+class _User(_Body):
+    username: Annotated[str, Field(min_length=3, max_length=64)]
+    password: Annotated[str, Field(min_length=16, max_length=256, repr=False)]
 
 
 class _Key(_Body):
@@ -56,7 +63,7 @@ class _Link(_Body):
     subject: Annotated[str, Field(min_length=1, max_length=512)]
     client_id: Annotated[str, Field(min_length=1, max_length=512)]
     connection_id: UUID
-    capabilities: Annotated[frozenset[_Capability], Field(min_length=1, max_length=4)]
+    capabilities: Annotated[frozenset[_Capability], Field(max_length=4)]
 
 
 def _hostname(raw: str) -> str:
@@ -98,6 +105,10 @@ def _link(value: AccountLink) -> dict[str, object]:
     }
 
 
+def _user(user: LocalUser) -> dict[str, object]:
+    return {"subject": user.subject, "username": user.username, "enabled": user.enabled}
+
+
 async def _payload[T: _Body](request: Request, model: type[T]) -> T:
     if request.headers.get("content-type", "").partition(";")[0].lower() != "application/json":
         raise Unavailable
@@ -109,7 +120,9 @@ async def _payload[T: _Body](request: Request, model: type[T]) -> T:
     return model.model_validate(json.loads(data))
 
 
-def admin_app(accounts: Accounts, origin: str, password: str, dist: Path) -> ASGIApp:
+def admin_app(
+    accounts: Accounts, origin: str, password: str, dist: Path, *, users: LocalUsers | None = None
+) -> ASGIApp:
     parsed = urlsplit(origin)
     secure = parsed.scheme == "https"
     if (
@@ -175,8 +188,10 @@ def admin_app(accounts: Accounts, origin: str, password: str, dist: Path) -> ASG
 
     async def snapshot(_: Request) -> Response:
         value = await accounts.snapshot()
+        extra = {"users": [_user(item) for item in await users.list()]} if users else {}
         return JSONResponse(
             {
+                **extra,
                 "connections": [_connection(item) for item in value.connections],
                 "links": [_link(item) for item in value.links],
                 "activity": [
@@ -211,6 +226,10 @@ def admin_app(accounts: Accounts, origin: str, password: str, dist: Path) -> ASG
 
     async def add_link(request: Request) -> Response:
         value = await _payload(request, _Link)
+        if users is not None and not any(
+            item.enabled and item.subject == value.subject for item in await users.list()
+        ):
+            raise Unavailable
         saved = await accounts.add_link(
             value.subject, value.client_id, value.connection_id, value.capabilities
         )
@@ -220,6 +239,18 @@ def admin_app(accounts: Accounts, origin: str, password: str, dist: Path) -> ASG
         await accounts.disable_link(request.path_params["id"])
         return JSONResponse({})
 
+    async def add_user(request: Request) -> Response:
+        if users is None:
+            return Response(status_code=404)
+        data = await _payload(request, _User)
+        return JSONResponse(_user(await users.add(data.username, data.password)), status_code=201)
+
+    async def disable_user(request: Request) -> Response:
+        if users is None:
+            return Response(status_code=404)
+        await users.disable(str(request.path_params["id"]))
+        return JSONResponse({})
+
     async def page(_: Request) -> Response:
         return FileResponse(dist / "index.html")
 
@@ -227,6 +258,8 @@ def admin_app(accounts: Accounts, origin: str, password: str, dist: Path) -> ASG
         routes=[
             Route("/api/session", session_route, methods=["GET", "POST", "DELETE"]),
             Route("/api/accounts", snapshot),
+            Route("/api/users", add_user, methods=["POST"]),
+            Route("/api/users/{id:uuid}/disable", disable_user, methods=["POST"]),
             Route("/api/connections/test", test_connection, methods=["POST"]),
             Route("/api/connections", add_connection, methods=["POST"]),
             Route("/api/connections/{id:uuid}/rotate", rotate, methods=["POST"]),

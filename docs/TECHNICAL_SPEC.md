@@ -146,3 +146,32 @@ Apply capture time through the Immich upload or metadata contract without re-enc
 Represent versions as an acyclic graph with immutable roots, ordered parents for composites, source hashes and revisions, output hash, instance, owner, actor, time, operation ID, asset ID and association status. Store typed recipes for deterministic edits. For client-generated and imported versions preserve actual published pixels and label declared provenance separately from verified facts. Record model identity only when known. Omit prompts by default. Stacks are optional presentation. Back up lineage independently and verify restoration.
 
 Exercise two acceptance paths with generated photos. The automatic path retrieves an image, edits it in the client, returns the actual file and publishes an approved related asset without manual transfer. The assisted path uses explicit file selection where needed. Record source handoff, native editing, file return and verified save separately by client, plan, version and date. A manual pass cannot establish automatic support. See [ChatGPT Images](https://help.openai.com/en/articles/11084440-images-in-chatgpt), [file inputs](https://developers.openai.com/plugins/reference) and [Claude image capabilities](https://support.claude.com/en/articles/9002504-can-claude-produce-images).
+
+## Standalone remote OAuth
+
+The standalone managed profile hosts OAuth on the MCP HTTPS origin. The operator
+console provisions local users and binds each approved OAuth client and user to
+an explicit Immich connection. The existing Immich key admission, scoped tool
+registry, terminal review and write-time checks apply to every client.
+
+OAuth discovery advertises CIMD and authorization code with PKCE S256. Operators
+approve exact HTTPS metadata URLs or configure public clients with exact HTTPS
+callbacks. Metadata reads are bounded, resolve only public addresses and connect
+to a validated address with TLS for the original hostname. Clients select their
+own callback from the validated registration. The issuer accepts no dynamic
+registration requests. Clients lacking CIMD can use preregistration if they
+support public clients and PKCE. Connector-specific image handoff capabilities
+remain subject to their separate policy.
+
+Local passwords use salted scrypt hashes. Authorization requires an explicit
+approval form on the issuer origin. Short-lived opaque authorization codes and
+tokens are stored as digests in a private SQLite database. Code consumption,
+refresh rotation and grant revocation use atomic transactions. The MCP verifier
+checks the active local user, token expiry, canonical resource, scopes and exact
+account binding. Account and link revisions invalidate old grants. The existing
+external issuer profile remains available for separate deployments.
+
+Validation includes two disposable users using different client metadata
+documents, redirect and PKCE rejection, code replay, refresh rotation,
+revocation and cross-account isolation. Live hosted client coverage is reported
+independently of local protocol tests.
