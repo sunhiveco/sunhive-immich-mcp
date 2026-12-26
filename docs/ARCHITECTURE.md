@@ -19,6 +19,9 @@ The unit of isolation is a single MCP session over stdio or authenticated loopba
 | adapters/database/sqlite/ | SQL, schema migrations, transactions, sidecar checks and exception translation | Its own private schema and domain |
 | adapters/http_server.py | Loopback listener and authentication | None |
 | adapters/remote_http.py | Protected-resource metadata, token verification and per-principal dispatch for the opt-in remote profile | None |
+| adapters/admin_http.py | Private operator sessions, request validation and redacted JSON | Application and domain |
+| application/accounts.py and ports/accounts.py | Verified connection workflow, key references and revision checks | Domain and ports within their respective layers |
+| adapters/database/sqlite/accounts.py and adapters/account_secrets.py | Transactional configuration and audit, owner-only key files | SQLite location and credential helpers, domain |
 | adapters/restricted.py | TLS trust, destination and method restrictions, key injection | Domain |
 | adapters/profile.py | Strict local policy and approved asset IDs | Domain |
 | adapters/credentials.py | Private key file validation, disconnected from demo | Domain |
@@ -44,6 +47,8 @@ The remote edit profile uses stateless HTTP. Its authenticated dispatcher gives 
 The [editing and version specification](TECHNICAL_SPEC.md) assigns policy, approval, draft state, rendering and future persistence to these layers. Only bootstrap selects concrete providers.
 
 The opt-in remote profile requires an explicit linked identity, verified connector attachment origin and private local lineage directory. The [remote edit guide](REMOTE_EDIT.md) describes operator review and configuration. The [recovery guide](RECOVERY.md) covers interrupted writes and persisted receipts.
+
+The [private admin console](ADMIN.md) uses the same account binding contract consumed by remote bootstrap. The React UI uses the admin API only. SQLite mutations and their configuration audit rows commit together. Files store opaque Immich keys under immutable IDs so a changed revision can fail closed without changing the key under an in-flight client. The account repository checks the active binding again at remote authorization and before reviewed writes. No database or provider client is exposed to the web application.
 
 ## Workbench contracts
 

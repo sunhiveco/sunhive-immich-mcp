@@ -1,5 +1,7 @@
 import argparse
 import asyncio
+import os
+import stat
 import sys
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
@@ -14,11 +16,15 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from starlette.types import ASGIApp
 
+from sunhive_immich.adapters.account_secrets import AccountSecrets
+from sunhive_immich.adapters.admin_http import admin_app
+from sunhive_immich.adapters.admin_profile import AdminSettings
 from sunhive_immich.adapters.archive import LocalArchive
 from sunhive_immich.adapters.catalog_tools import register_catalog
 from sunhive_immich.adapters.client_edit_tools import register_client_edits
 from sunhive_immich.adapters.credentials import read_private, read_secret
 from sunhive_immich.adapters.curation import register_curation
+from sunhive_immich.adapters.database.sqlite.accounts import AccountRepository
 from sunhive_immich.adapters.database.sqlite.link_receipts import LinkReceipts
 from sunhive_immich.adapters.database.sqlite.staging import UploadJournal
 from sunhive_immich.adapters.database.sqlite.version_lineage import VersionLineage
@@ -34,7 +40,7 @@ from sunhive_immich.adapters.organization import (
     register_organization,
 )
 from sunhive_immich.adapters.organization_store import GeneratedStore
-from sunhive_immich.adapters.profile import PrefixProfile, Profile, WriterProfile
+from sunhive_immich.adapters.profile import PrefixProfile, Profile, WriterProfile, WriterSettings
 from sunhive_immich.adapters.remote_http import (
     Introspection,
     ProtectedResource,
@@ -42,7 +48,7 @@ from sunhive_immich.adapters.remote_http import (
     linked_browse_app,
     recheck_request_access,
 )
-from sunhive_immich.adapters.remote_profile import RemoteSettings
+from sunhive_immich.adapters.remote_profile import REMOTE_ACTIONS, ManagedSettings, RemoteSettings
 from sunhive_immich.adapters.render import ContainerRenderer, Renderer
 from sunhive_immich.adapters.report_tools import register_reports
 from sunhive_immich.adapters.restricted import https_client, restricted_client, validate_host
@@ -54,6 +60,7 @@ from sunhive_immich.adapters.v4.metadata import Metadata
 from sunhive_immich.adapters.v4.reports import AccountReports
 from sunhive_immich.adapters.v4.transfers import V4Transfers
 from sunhive_immich.adapters.workbench import register_workbench
+from sunhive_immich.application.accounts import Accounts
 from sunhive_immich.application.browse import Browse
 from sunhive_immich.application.client_gallery import ClientGallery
 from sunhive_immich.application.operations import Operations
@@ -66,10 +73,157 @@ from sunhive_immich.application.transfers import Transfers
 from sunhive_immich.application.versions import Versions
 from sunhive_immich.application.workbench import Workbench
 from sunhive_immich.application.writes import Writer
+from sunhive_immich.domain.accounts import MAX_REMOTE_PRINCIPALS, AccountBinding, VerifiedAccount
 from sunhive_immich.domain.client_edits import ClientEditSource
 from sunhive_immich.domain.operations import Actor, Refused
 from sunhive_immich.domain.photos import Scope, Unavailable
 from sunhive_immich.ports.operations import Reviewer
+
+_EDIT_SCOPES = frozenset({"photo.edit", "photo.publish"})
+_MANAGE_SCOPE = frozenset({"photo.manage"})
+
+
+def configured_accounts(config: AdminSettings) -> tuple[Accounts, AccountSecrets]:
+    for host in config.allowed_hosts:
+        validate_host(host)
+
+    async def verify(host: str, key: str) -> VerifiedAccount:
+        if host not in config.allowed_hosts:
+            raise Unavailable
+        try:
+            async with https_client(host, key) as client:
+                library = Immich(client)
+                version = await library.server_version()
+                access = await library.access()
+        except httpx.HTTPError:
+            raise Unavailable from None
+        if not PILOT <= access.revision[1]:
+            raise Unavailable
+        return VerifiedAccount(access.owner, access.revision[1], version, access.admin)
+
+    secrets = AccountSecrets(config.accounts_directory)
+    return Accounts(
+        AccountRepository(config.accounts_directory, config.issuer), secrets, verify
+    ), secrets
+
+
+async def run_admin(config: Path) -> None:
+    settings = AdminSettings.parse(read_private(config))
+    accounts, _ = await asyncio.to_thread(configured_accounts, settings)
+    application = admin_app(
+        accounts, settings.origin, read_secret(settings.password_file), settings.web_directory
+    )
+    await uvicorn.Server(
+        uvicorn.Config(
+            application,
+            host="127.0.0.1",
+            port=settings.port,
+            ws="none",
+            access_log=False,
+            proxy_headers=False,
+            limit_concurrency=24,
+            timeout_graceful_shutdown=5,
+        )
+    ).serve()
+
+
+def remote_check(
+    scopes: frozenset[str] = frozenset(),
+    accounts: Accounts | None = None,
+    binding: AccountBinding | None = None,
+) -> Callable[[], Awaitable[None]]:
+    async def check() -> None:
+        try:
+            await recheck_request_access(scopes)
+        except VerificationUnavailable:
+            raise Unavailable from None
+        if accounts is not None and binding is not None:
+            await accounts.require_binding(binding)
+
+    return check
+
+
+def managed_workspace(root: Path, connection: UUID) -> Path:
+    info = root.stat()
+    if (
+        root.resolve(strict=True) != root
+        or not stat.S_ISDIR(info.st_mode)
+        or (info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700)
+    ):
+        raise Unavailable
+    path = root / connection.hex
+    path.mkdir(mode=0o700, exist_ok=True)
+    return path
+
+
+async def managed_writers(
+    stack: AsyncExitStack,
+    settings: ManagedSettings,
+    issuer: str,
+    occupied: set[tuple[str, str]],
+    destinations: set[tuple[str | None, int | None, UUID]],
+) -> dict[tuple[str, str], FastMCP]:
+    admin_settings = AdminSettings.parse(read_private(settings.admin_config))
+    if admin_settings.issuer != issuer:
+        raise Unavailable
+    accounts, secrets = await asyncio.to_thread(configured_accounts, admin_settings)
+    snapshot = await accounts.snapshot()
+    connections = {value.id: value for value in snapshot.connections if value.enabled}
+    apps: dict[tuple[str, str], FastMCP] = {}
+    for link in snapshot.links:
+        connection = connections.get(link.connection_id)
+        if not link.enabled or connection is None:
+            continue
+        principal = (link.subject, link.client_id)
+        destination = (connection.host, None, connection.owner)
+        if (
+            principal in occupied
+            or destination in destinations
+            or connection.host not in admin_settings.allowed_hosts
+            or len(occupied) + len(apps) >= MAX_REMOTE_PRINCIPALS
+        ):
+            raise Unavailable
+        destinations.add(destination)
+        binding = AccountBinding(connection, link)
+        await accounts.require_binding(binding)
+        edits = "edit" in link.capabilities
+        groups = link.capabilities - {"edit"}
+        workspace = (
+            await asyncio.to_thread(managed_workspace, settings.workspace, connection.id)
+            if edits
+            else None
+        )
+        profile = WriterProfile(
+            owner=connection.owner,
+            host=connection.host,
+            key_file=secrets.path_for(connection.secret_id),
+            writer=WriterSettings(
+                owned_library=True,
+                renderer_image=settings.renderer_image,
+                actions=frozenset().union(*(REMOTE_ACTIONS[group] for group in groups)),
+                uploads=edits,
+                directory=workspace,
+                attachment_host=settings.attachment_host if edits else None,
+                attachment_path_prefix=settings.attachment_path_prefix if edits else None,
+            ),
+        )
+        client = await stack.enter_async_context(
+            https_client(
+                connection.host, await accounts.key(connection), identity_only=False, writer=True
+            )
+        )
+        apps[principal] = await writer_server(
+            client,
+            profile,
+            TerminalReviewer(),
+            edit_only=True,
+            remote_edits=edits,
+            remote_groups=groups,
+            authorize_request=remote_check(accounts=accounts, binding=binding),
+            authorize_edit=remote_check(_EDIT_SCOPES, accounts, binding) if edits else None,
+            authorize_manage=remote_check(_MANAGE_SCOPE, accounts, binding) if groups else None,
+        )
+    return apps
 
 
 async def verify_pilot_identity(
@@ -154,24 +308,33 @@ def profile_client(profile: Profile, *, photos: bool) -> httpx.AsyncClient:
 async def remote_server(config: Path) -> None:
     """Explicit TLS listener for linked browse or terminal-reviewed edit profiles."""
     settings = RemoteSettings.parse(read_private(config))
-    if any(principal.writer for principal in settings.principals) and not sys.stdin.isatty():
+    if (
+        settings.managed is not None or any(principal.writer for principal in settings.principals)
+    ) and not sys.stdin.isatty():
         raise Unavailable
-    edit_scopes = frozenset({"photo.edit", "photo.publish"})
+    extra = (
+        _EDIT_SCOPES
+        if settings.managed is not None or any(p.writer for p in settings.principals)
+        else frozenset()
+    )
+    if settings.managed is not None or any(principal.groups for principal in settings.principals):
+        extra |= _MANAGE_SCOPE
     resource = ProtectedResource(
         settings.resource,
         settings.issuer,
         "photo.read",
         settings.allowed_origins,
-        edit_scopes if any(principal.writer for principal in settings.principals) else frozenset(),
+        extra,
     )
     read_private(settings.tls_key_file)
     profiles = [
         (WriterProfile if principal.writer else Profile).parse(read_private(principal.profile))
         for principal in settings.principals
     ]
-    if len({profile.key_file for profile in profiles}) != len(profiles) or len(
-        {(p.host, p.port, p.owner) for p in profiles}
-    ) != len(profiles):
+    destinations = {(p.host, p.port, p.owner) for p in profiles}
+    if len({profile.key_file for profile in profiles}) != len(profiles) or len(destinations) != len(
+        profiles
+    ):
         raise Unavailable
 
     async with AsyncExitStack() as stack:
@@ -185,14 +348,8 @@ async def remote_server(config: Path) -> None:
             settings.introspection_client_id,
             read_secret(settings.introspection_secret_file),
         )
-        apps: dict[tuple[str, str], ASGIApp] = {}
+        linked: dict[tuple[str, str], FastMCP] = {}
         required_scopes: dict[tuple[str, str], frozenset[str]] = {}
-
-        async def authorize_remote_request() -> None:
-            try:
-                await recheck_request_access()
-            except VerificationUnavailable:
-                raise Unavailable from None
 
         for principal, profile in zip(settings.principals, profiles, strict=True):
             client = await stack.enter_async_context(profile_client(profile, photos=True))
@@ -203,9 +360,11 @@ async def remote_server(config: Path) -> None:
                     profile,
                     TerminalReviewer(),
                     edit_only=True,
-                    authorize_request=authorize_remote_request,
+                    remote_groups=principal.groups,
+                    authorize_request=remote_check(),
+                    authorize_manage=remote_check(_MANAGE_SCOPE) if principal.groups else None,
                 )
-                required_scopes[key] = edit_scopes
+                required_scopes[key] = _EDIT_SCOPES
             else:
                 policy = profile.photos
                 if policy is None or profile.allow_admin or profile.allowed_tools is not None:
@@ -221,6 +380,15 @@ async def remote_server(config: Path) -> None:
                     excluded=policy.excluded_albums,
                 )
                 app = server(browse)
+            linked[key] = app
+        if settings.managed is not None:
+            linked.update(
+                await managed_writers(
+                    stack, settings.managed, settings.issuer, set(linked), destinations
+                )
+            )
+        apps: dict[tuple[str, str], ASGIApp] = {}
+        for key, app in linked.items():
             app.settings.json_response = True
             app.settings.max_request_body_size = 65_536
             if not app.settings.stateless_http:
@@ -256,15 +424,32 @@ async def writer_server(
     *,
     attachment: Callable[[Actor, str, str], Awaitable[bytes]] | None = None,
     edit_only: bool = False,
+    remote_edits: bool = True,
+    remote_groups: frozenset[str] = frozenset(),
     authorize_request: Callable[[], Awaitable[None]] | None = None,
+    authorize_edit: Callable[[], Awaitable[None]] | None = None,
+    authorize_manage: Callable[[], Awaitable[None]] | None = None,
 ) -> FastMCP:
     """Explicit account-wide profile with an out-of-band reviewer."""
     policy = profile.writer
     if not policy.owned_library or profile.photos is not None or profile.allowed_tools is not None:
         raise Unavailable
+    if (
+        not remote_groups <= REMOTE_ACTIONS.keys()
+        or (remote_groups and (not edit_only or authorize_manage is None))
+        or (not remote_edits and not edit_only)
+    ):
+        raise Unavailable
     library = Immich(client, allow_admin=profile.allow_admin)
     expected = await library.access()
-    api = Api(client, profile.owner, library.access, expected, allow_admin=profile.allow_admin)
+    api = Api(
+        client,
+        profile.owner,
+        library.access,
+        expected,
+        allow_admin=profile.allow_admin,
+        authorize_management=authorize_manage,
+    )
     if not PILOT <= api.scopes:
         raise Unavailable
     if api.admin:
@@ -279,16 +464,22 @@ async def writer_server(
     collections = Collections(
         api, receipts=receipts, hidden_people=policy.hidden_people, share_prefix=policy.share_prefix
     )
+    configured_actions = policy.actions
+    if edit_only:
+        eligible = frozenset().union(*(REMOTE_ACTIONS[group] for group in remote_groups))
+        # A configured action subset can narrow the selected groups further.
+        configured_actions = eligible & policy.actions if policy.actions else eligible
     writer = Writer(
         actor,
         (Metadata(api), collections),
-        policy.actions,
+        configured_actions,
         api.require,
         batch_limit=policy.batch_limit,
         report_previous=policy.private_metadata,
     )
     operations = Operations(actor, writer, reviewer)
-    transfers = V4Transfers(api, authorize_mutation=authorize_request)
+    require_edit = authorize_edit or authorize_request
+    transfers = V4Transfers(api, authorize_mutation=require_edit)
     exports = PrivateExports(policy.directory) if policy.directory is not None else None
     can_upload = (
         policy.uploads
@@ -298,9 +489,8 @@ async def writer_server(
     if attachment is None and policy.attachment_host and policy.attachment_path_prefix:
         attachment = HostAttachments(policy.attachment_host, policy.attachment_path_prefix)
     if edit_only and (
-        attachment is None
-        or not can_upload
-        or exports is None
+        (remote_edits and (attachment is None or not can_upload or exports is None))
+        or (not remote_edits and not remote_groups)
         or policy.archive_search
         or policy.hidden_search
         or policy.full_folders
@@ -308,7 +498,7 @@ async def writer_server(
         raise Unavailable
     lineage = (
         VersionLineage(policy.directory, actor.owner, profile.host or f"loopback:{profile.port}")
-        if attachment is not None and can_upload and policy.directory is not None
+        if remote_edits and attachment is not None and can_upload and policy.directory is not None
         else None
     )
     journal = (
@@ -338,8 +528,8 @@ async def writer_server(
             raise Unavailable
         revision = await transfers.check_download(actor.owner, source)
         captured_at = await transfers.capture_time(actor.owner, source)
-        if authorize_request is not None:
-            await authorize_request()
+        if require_edit is not None:
+            await require_edit()
         return ClientEditSource(source, revision, captured_at)
 
     def bind(
@@ -390,13 +580,15 @@ async def writer_server(
                 gallery=gallery,
             )
 
-    allowed = frozenset(
+    allowed = {
+        "search_photos",
+        "asset_lookup",
+        "asset_preview",
+        "asset_previews",
+        "asset_contact_sheet",
+    }
+    edit_tools = frozenset(
         {
-            "search_photos",
-            "asset_lookup",
-            "asset_preview",
-            "asset_previews",
-            "asset_contact_sheet",
             "edit_prepare",
             "edit_receive",
             "edit_compare",
@@ -404,12 +596,30 @@ async def writer_server(
             "version_source",
         }
     )
+    management_tools: set[str] = set()
+    if "albums" in remote_groups:
+        management_tools.update({"album_list", "album_details"})
+    if "assets" in remote_groups:
+        management_tools.update({"asset_view", "asset_thumbnail"})
+    if writer.available(api.scopes) and remote_groups:
+        management_tools.update(
+            {"operation_actions", "operation_preview", "operation_execute", "operation_status"}
+        )
+    gates: dict[str, Callable[[], Awaitable[None]]] = {}
+    if edit_only and remote_edits:
+        allowed.update(edit_tools)
+        if authorize_edit is not None:
+            gates.update(dict.fromkeys(edit_tools, authorize_edit))
+    if authorize_manage is not None:
+        gates.update(dict.fromkeys(management_tools, authorize_manage))
+    allowed.update(management_tools)
     return server(
         browse,
         processor=processor,
         extensions=bind,
         writer_check=verify,
-        writer_tools=allowed if edit_only else None,
+        writer_tools=frozenset(allowed) if edit_only else None,
+        writer_gates=gates if edit_only else None,
         principal_bound=edit_only,
     )
 
@@ -566,6 +776,9 @@ def main() -> None:
         "--remote", action="store_true", help="Serve explicitly linked OAuth profiles over TLS"
     )
     parser.add_argument(
+        "--admin", action="store_true", help="Serve private account administration on loopback"
+    )
+    parser.add_argument(
         "--photos", action="store_true", help="Enable explicitly approved pilot photos"
     )
     parser.add_argument(
@@ -594,6 +807,7 @@ def main() -> None:
             or args.photos
             or args.archive_dir
             or args.remote
+            or args.admin
         ):
             parser.error("Offline profile checks cannot start a server")
         try:
@@ -602,6 +816,25 @@ def main() -> None:
             parser.error(
                 "Invalid, repeated or inaccessible profile. Check owner-only files and separate destinations and keys."
             )
+        return
+    if args.admin:
+        if (
+            args.remote
+            or args.http
+            or args.profile
+            or args.photos
+            or args.workbench
+            or args.archive_dir
+            or not args.config
+        ):
+            parser.error("--admin requires its own explicit --config")
+        try:
+            asyncio.run(run_admin(args.config))
+        except (Unavailable, OSError, ValueError):
+            print(
+                "Admin profile unavailable. Check private files and the built UI.", file=sys.stderr
+            )
+            raise SystemExit(1) from None
         return
     if args.remote:
         if (

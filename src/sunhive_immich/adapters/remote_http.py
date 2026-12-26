@@ -38,17 +38,17 @@ class VerificationUnavailable(Exception):
 
 VerifyAccess = Callable[[str], Awaitable[VerifiedAccess | None]]
 DispatchAccess = Callable[[VerifiedAccess, Scope, Receive, Send], Awaitable[None]]
-_request_access: ContextVar[Callable[[], Awaitable[None]] | None] = ContextVar(
+_request_access: ContextVar[Callable[[frozenset[str]], Awaitable[None]] | None] = ContextVar(
     "remote_request_access", default=None
 )
 
 
-async def recheck_request_access() -> None:
+async def recheck_request_access(required_scopes: frozenset[str] = frozenset()) -> None:
     """Require the same grant inside a long-running request, without handing out its bearer."""
     recheck = _request_access.get()
     if recheck is None:
         raise VerificationUnavailable
-    await recheck()
+    await recheck(required_scopes)
 
 
 def _https_parts(value: str) -> tuple[str, str]:
@@ -286,8 +286,8 @@ def protected_resource_app(
 
         request_active = True
 
-        async def recheck() -> None:
-            if not request_active:
+        async def recheck(required_scopes: frozenset[str]) -> None:
+            if not request_active or not required_scopes <= access.scopes:
                 raise VerificationUnavailable
             try:
                 current = await verify_bearer()

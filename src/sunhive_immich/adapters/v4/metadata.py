@@ -327,6 +327,7 @@ class Metadata:
         i, request = prepared
         self._inverse.set(None)
         self._revision.set(None)
+        await self.api.authorize_management()
         try:
             result = await self.api.request(request.method, request.path, body=request.body)
             if i.action in _TAGS:

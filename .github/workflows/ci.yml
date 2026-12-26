@@ -11,7 +11,7 @@ on:
         description: Focus for the combined development branch
         type: choice
         required: true
-        options: [writer, workbench, access, operations, processing, discovery, transport, inline-edit, preview]
+        options: [writer, workbench, access, operations, processing, discovery, transport, inline-edit, preview, admin]
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.focus || github.event_name }}
   cancel-in-progress: false
@@ -46,7 +46,7 @@ jobs:
       - name: Check boundaries and selected behavior
         if: github.event_name != 'release'
         env:
-          FOCUS: ${{ startsWith(github.ref, 'refs/heads/checks/workbench/preview-') && 'preview' || startsWith(github.ref, 'refs/heads/checks/workbench/inline-edit-') && 'inline-edit' || startsWith(github.ref, 'refs/heads/checks/workbench/writer-') && 'writer' || github.event_name == 'push' && 'workbench' || inputs.focus }}
+          FOCUS: ${{ startsWith(github.ref, 'refs/heads/checks/workbench/admin-') && 'admin' || startsWith(github.ref, 'refs/heads/checks/workbench/preview-') && 'preview' || startsWith(github.ref, 'refs/heads/checks/workbench/inline-edit-') && 'inline-edit' || startsWith(github.ref, 'refs/heads/checks/workbench/writer-') && 'writer' || github.event_name == 'push' && 'workbench' || inputs.focus }}
         run: |
           case "$FOCUS" in
             writer) set -- tests/test_{writer,writer_batch,reports,render,archive,metadata,collections,insights,remote_transfers,organization,operations,registry,restricted,pilot,workbench,read_contract,discovery}.py ;;
@@ -58,11 +58,22 @@ jobs:
             transport) set -- tests/test_{http,stdio}.py ;;
             inline-edit) set -- tests/test_{remote_http,client_edits,host_attachments,remote_transfers,operations,restricted,stdio}.py ;;
             preview) set -- tests/test_{remote_http,client_edits,host_attachments,remote_transfers,archive,operations,restricted,pilot,render,stdio}.py ;;
+            admin) set -- tests/test_{accounts,admin_http,remote_http,writer,collections,metadata,operations,client_edits,remote_transfers,restricted,stdio}.py ;;
             *) exit 2 ;;
           esac
           uv run --frozen pytest -q tests/test_architecture.py "$@"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        if: github.event_name == 'release' || inputs.focus == 'admin' || startsWith(github.ref, 'refs/heads/checks/workbench/admin-')
+        with:
+          node-version: '22.16.0'
+      - name: Build the admin UI from its lockfile
+        if: github.event_name == 'release' || inputs.focus == 'admin' || startsWith(github.ref, 'refs/heads/checks/workbench/admin-')
+        working-directory: web/admin
+        run: |
+          npm ci
+          npm run build
       - name: Verify packaged workbench and runtime image
-        if: github.event_name == 'release' || inputs.focus == 'workbench' || inputs.focus == 'preview' || (github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/checks/workbench/inline-edit-'))
+        if: github.event_name == 'release' || inputs.focus == 'workbench' || inputs.focus == 'preview' || (github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/checks/workbench/inline-edit-') && !startsWith(github.ref, 'refs/heads/checks/workbench/admin-'))
         run: |
           docker build -t sunhive-m9:ci .
           uv run --frozen python tests/integration/packaged.py

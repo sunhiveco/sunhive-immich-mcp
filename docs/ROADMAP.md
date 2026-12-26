@@ -44,6 +44,8 @@ M0–M25 below retain the long-term scope. This table records the first-release 
 
 ### Follow-up scope
 
+The next implementation batch has three parallel tracks. Build the private React operator UI, persist connections and explicit OAuth links with SQLite and private key files, and expose the existing reviewed album, asset and metadata operations remotely. Integrate them in a disposable environment with two generated owners. Verify account isolation, key rotation and link revocation, then exercise an album change, metadata update and linked image save. Use one focused Blacksmith batch on the combined revision.
+
 Keep the existing stdio, writer, search, Pillow and Immich tools. Defer Claude client validation, broader native Immich editing, expanded conventional processing, new imaging dependencies, advanced curation, panorama, HDR, focus stacking, photo books, scheduling and general-purpose background processing. The standalone full-screen app and dedicated app hosting are dropped from the product plan. Preserve the prior experiment only as historical evidence.
 
 The public preview qualifies one Immich version and one documented ChatGPT setup. Use the [compatibility matrix](COMPATIBILITY.md) and [release checklist](RELEASE_CHECKLIST.md) for the preview's support boundary and release evidence. M19 and M20 retain the broader stable-release goals.

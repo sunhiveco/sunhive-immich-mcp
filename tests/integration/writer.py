@@ -193,6 +193,40 @@ async def verify_writer(path, secret, image_id, asset):
         assert original.content == before.content
         print("Verified linked receipt after a new MCP session, capture time and original bytes")
 
+        async def authorize_management():
+            require_blacksmith()
+
+        managed_policy = policy.model_copy(update={"actions": policy.actions | {"archive"}})
+        managed_profile = config.model_copy(update={"writer": managed_policy})
+        managed = await writer_server(
+            client,
+            managed_profile,
+            reviewer,
+            edit_only=True,
+            remote_edits=False,
+            remote_groups=frozenset({"albums", "assets", "metadata"}),
+            authorize_manage=authorize_management,
+        )
+        async with create_connected_server_and_client_session(managed) as session:
+            names = {tool.name for tool in (await session.list_tools()).tools}
+            assert {"album_list", "album_details", "asset_view", "operation_execute"} <= names
+            assert {"edit_prepare", "transfer_upload"}.isdisjoint(names)
+            operations = (
+                {"action": "album_create", "value": "Remote fixture", "asset_ids": [asset]},
+                {"action": "favorite", "target": asset, "value": "true"},
+                {"action": "archive", "target": asset},
+            )
+            for args in operations:
+                plan = await session.call_tool("operation_preview", args)
+                assert not plan.isError, args["action"]
+                result = await session.call_tool(
+                    "operation_execute", {"plan_id": plan.structuredContent["plan_id"]}
+                )
+                assert not result.isError, args["action"]
+                assert result.structuredContent["outcome"] == "complete", args["action"]
+            assert reviewer.calls == 14
+            print("Verified reviewed remote tool groups for private albums, assets and metadata")
+
 
 async def verify_client_edit(session, sheet, source, source_time, client_output, *, reads):
     """Simulate a host attachment. The publishing and reads go through SunHive MCP."""

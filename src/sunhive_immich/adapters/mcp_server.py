@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import date
 from typing import Annotated, Any, Literal
@@ -132,19 +132,30 @@ class WriterMCP(RedactedMCP):
     """One serialized actor. Never cache permission decisions for authorization."""
 
     def __init__(
-        self, verify: Callable[[], Awaitable[None]], allowed: frozenset[str] | None = None
+        self,
+        verify: Callable[[], Awaitable[None]],
+        allowed: frozenset[str] | None = None,
+        gates: Mapping[str, Callable[[], Awaitable[None]]] | None = None,
     ):
         self._verify = verify
         self._allowed = allowed
+        self._gates = dict(gates or {})
         self._lock = asyncio.Lock()
         super().__init__("SunHive Immich (reviewed writer)", log_level="ERROR")
 
     async def list_tools(self) -> list[MCPTool]:
         await self._verify()
+        denied = set()
+        for gate in set(self._gates.values()):
+            try:
+                await gate()
+            except Unavailable:
+                denied.add(gate)
         return [
             tool
             for tool in await super().list_tools()
-            if self._allowed is None or tool.name in self._allowed
+            if (self._allowed is None or tool.name in self._allowed)
+            and self._gates.get(tool.name) not in denied
         ]
 
     async def call_tool(
@@ -155,8 +166,13 @@ class WriterMCP(RedactedMCP):
                 await self._verify()
                 if self._allowed is not None and name not in self._allowed:
                     raise Unavailable
+                gate = self._gates.get(name)
+                if gate is not None:
+                    await gate()
                 result = await super().call_tool(name, arguments)
                 await self._verify()
+                if gate is not None:
+                    await gate()
                 return result
             except Exception:
                 raise ValueError(
@@ -172,6 +188,7 @@ def server(
     extensions: Extensions | None = None,
     writer_check: Callable[[], Awaitable[None]] | None = None,
     writer_tools: frozenset[str] | None = None,
+    writer_gates: Mapping[str, Callable[[], Awaitable[None]]] | None = None,
     principal_bound: bool = False,
 ) -> FastMCP:
     live = browse.scope.approved_assets is not None or bool(browse.scope.prefixes)
@@ -181,7 +198,9 @@ def server(
         writer_tools is not None and (writer_check is None or not writer_tools)
     ):
         raise Unavailable
-    if principal_bound and writer_tools is None:
+    if (principal_bound and writer_tools is None) or (
+        writer_gates and (writer_tools is None or not writer_gates.keys() <= writer_tools)
+    ):
         raise Unavailable
     read = READ.model_copy(update={"openWorldHint": live or writer_check is not None})
     limit = asyncio.Semaphore(2)
@@ -206,7 +225,7 @@ def server(
             """List allowed and unavailable read tools and explain the effective restrictions."""
             return dynamic.explain()
     elif writer_check is not None:
-        app = WriterMCP(writer_check, writer_tools)
+        app = WriterMCP(writer_check, writer_tools, writer_gates)
         app.settings.stateless_http = principal_bound
     else:
         app = RedactedMCP(

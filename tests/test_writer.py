@@ -128,6 +128,63 @@ def test_admin_requires_opt_in_and_rejects_all():
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("revoke_on_review", [False, True])
+def test_remote_metadata_tools_require_management_grant_after_review(revoke_on_review):
+    async def scenario():
+        account = Account(admin=False)
+        enabled = False
+
+        async def authorize():
+            if not enabled:
+                raise Unavailable
+
+        class Reviewer:
+            async def confirm(self, plan):
+                nonlocal enabled
+                await account.confirm(plan)
+                enabled = not revoke_on_review
+                return True
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(account.handle), base_url="https://demo.invalid/api/"
+        ) as client:
+            app = await writer_server(
+                client,
+                profile(False),
+                Reviewer(),
+                edit_only=True,
+                remote_edits=False,
+                remote_groups=frozenset({"metadata"}),
+                authorize_manage=authorize,
+            )
+            async with create_connected_server_and_client_session(app) as session:
+                args = {"target": account.row["id"], "action": "favorite", "value": "false"}
+                tools = {tool.name for tool in (await session.list_tools()).tools}
+                assert "asset_preview" in tools and "operation_preview" not in tools
+                assert (await session.call_tool("operation_preview", args)).isError
+                enabled = True
+                tools = {tool.name for tool in (await session.list_tools()).tools}
+                assert "operation_preview" in tools
+                assert "edit_prepare" not in tools and "album_list" not in tools
+                assert (
+                    await session.call_tool(
+                        "operation_preview", {"action": "album_create", "value": "Trip"}
+                    )
+                ).isError
+                plan = await session.call_tool("operation_preview", args)
+                assert not plan.isError
+                result = await session.call_tool(
+                    "operation_execute", {"plan_id": plan.structuredContent["plan_id"]}
+                )
+                if revoke_on_review:
+                    assert result.isError
+                else:
+                    assert result.structuredContent["outcome"] == "complete"
+                assert account.reviews == 1 and account.writes == int(not revoke_on_review)
+
+    asyncio.run(scenario())
+
+
 def test_writer_transport_has_no_hard_delete_or_admin_routes():
     origin = httpx.URL("https://demo.invalid/")
     uid = str(uuid4())

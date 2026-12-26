@@ -8,6 +8,7 @@ Group related PRs on one reviewed integration branch. Record the included PRs an
 
 - The workbench focus also builds the runtime image, exercises its installed stdio entry point and scans it for high and critical vulnerabilities and secrets with a checksum-verified Trivy binary. CI runs static checks, dependency boundaries and one Python 3.13 test group (workbench, access, operations, processing, discovery or transport).
 - The `preview` focus verifies OAuth, attachments, reviewed publication, recovery and stdio. It also clean-installs and exercises the release wheel, verifies and scans the non-root image, and records archive checksums. Create one `checks/workbench/preview-<batch>` ref at the final candidate to include the disposable offline Immich smoke in the same batch. Neither workflow publishes artifacts to a public registry.
+- The `admin` focus checks private configuration, OAuth scope and link revocation, reviewed writer operations, and the React build. A `checks/workbench/admin-<batch>` ref selects both this check and the disposable offline Immich smoke. The smoke verifies the remote action policy using generated album, asset and metadata operations.
 - Disposable Immich runs one of packaged, inspector, offline or ml. Choose the least expensive check covering the affected boundary.
 - Only publishing a GitHub release triggers both complete workflows. This validates the published release and does not block publication. Do not dispatch every focus to simulate a release.
 

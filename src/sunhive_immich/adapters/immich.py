@@ -131,6 +131,8 @@ class _Envelope(BaseModel):
 
 class _Version(BaseModel):
     major: int = Field(strict=True)
+    minor: int | None = Field(default=None, strict=True)
+    patch: int | None = Field(default=None, strict=True)
 
 
 class _Permissions(BaseModel):
@@ -176,8 +178,15 @@ class Immich:
             raise Unavailable from None
 
     async def check(self) -> None:
-        if (await self._get("server/version", _Version)).major != 4:
+        await self.server_version()
+
+    async def server_version(self) -> str:
+        version = await self._get("server/version", _Version)
+        if version.major != 4:
             raise Unavailable
+        if version.minor is None or version.patch is None:
+            return str(version.major)
+        return f"{version.major}.{version.minor}.{version.patch}"
 
     async def principal(self) -> UUID:
         owner, _ = await self.identity()
