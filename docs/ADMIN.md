@@ -1,6 +1,6 @@
 # Private SunHive administration
 
-The React operator console creates and verifies Immich connections, links existing OAuth identities, rotates keys, disables access and displays configuration activity. Its listener binds to loopback. Use an operator SSH forward or a private HTTPS route. The public MCP listener and the identity provider remain separate. The console does not provision credentials in the identity provider or approve photo operations.
+The React operator console creates and verifies Immich connections, links existing OAuth identities, rotates keys, disables access and displays configuration activity. Its listener binds to loopback. Use an operator SSH forward or the authenticated HTTPS web route. The public MCP listener and the identity provider remain separate. The console does not provision credentials in the identity provider or approve photo operations.
 
 ## Build and run
 
@@ -18,7 +18,7 @@ origin = "http://127.0.0.1:8767"
 port = 8767
 ```
 
-Run `uv run --frozen sunhive-immich-mcp --admin --config /private/sunhive/admin.toml` and open the configured origin. Use exactly that origin in the browser. If fronted by a private HTTPS proxy, set the HTTPS origin, preserve its Host header, and restrict network access to operators. The console uses an expiring session cookie and checks both the request origin and CSRF token for changes. Never put this listener on the public MCP route.
+Run `uv run --frozen sunhive-immich-mcp --admin --config /private/sunhive/admin.toml` and open the configured origin. Use exactly that origin in the browser. If fronted by a private HTTPS proxy, set the HTTPS origin, preserve its Host header, and restrict network access to operators. The console uses an expiring session cookie and checks both the request origin and CSRF token for changes. See HTTPS browser sign-in for the separate admin path on a shared hostname.
 
 ## Link a user
 
@@ -106,3 +106,20 @@ The authorization database lives alongside the account database. Grant and
 token records belong to one issuer. For an isolated trial or a migration to a
 new issuer, use a new private account directory and create fresh links. Keep
 the previous deployment and store available until client reconnection is verified.
+
+## HTTPS browser sign-in
+
+To open the operator console over the same HTTPS hostname as MCP, set the
+admin process's `origin` to the exact public HTTPS origin and set
+`path_prefix = "/admin"`. Keep the admin listener bound to loopback and
+route only `/admin` and `/admin/` with its subpaths to that listener.
+Preserve the original path and the configured Host through the proxy. Leave
+the MCP and OAuth routes pointed at the MCP listener. Set an ingress body
+limit for the admin route and keep credentials out of access logs.
+
+Open `https://mcp.example.test/admin/` and use the separate operator
+password. The console uses a browser session whose secure cookie applies
+only under `/admin/`. Mutating requests require the configured HTTPS origin
+and a session-bound CSRF token. The operator can create and disable MCP users,
+link Immich accounts and rotate their keys. MCP user credentials are for
+connector consent and do not grant operator access.

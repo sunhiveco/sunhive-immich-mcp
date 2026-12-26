@@ -129,6 +129,7 @@ async def run_admin(config: Path) -> None:
         read_secret(settings.password_file),
         settings.web_directory,
         users=users,
+        path_prefix=settings.path_prefix,
     )
     await uvicorn.Server(
         uvicorn.Config(
